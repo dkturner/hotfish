@@ -208,7 +208,7 @@ def main():
         setup = "Install Hotfish 1.4 or later and run from the extracted folder."
         if name == "cloth-belt":
             sources.extend(CLOTH_TUTORIAL)
-            setup = "Use a Hotfish build with physics.Model.fabric_blocks and run from the extracted folder."
+            setup = "Use a Hotfish build with physics.Model.fabric_solve and run from the extracted folder."
         package_archive(f"hotfish-{name}.zip", sources, setup + "\n\n" + instructions + "\n", check=check)
 
     field = samples / "neural_field"

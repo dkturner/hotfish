@@ -57,6 +57,9 @@ struct FabricModel {
 };
 
 VertexBlock fabricBlocks(const Panel&, tensor::Expr, tensor::Expr, float);
+tensor::Expr fabricTangentProduct(const Panel&, tensor::Expr, tensor::Expr, tensor::Expr, float);
+tensor::Expr fabricSolve(const FabricModel&, tensor::Expr, tensor::Expr, float, const VertexBlock&,
+                         std::span<const uint32_t>, uint32_t);
 StateExpressions::Deformable fabricStep(const FabricModel&, const SoftTopology&, Vec3 gravity,
                                         const StateExpressions::Deformable&, float dt, uint32_t iterations,
                                         const FabricInputs&);
@@ -75,7 +78,7 @@ struct FabricPass {
     BufferRegion coefficients;
     void update(uint32_t body, std::span<const FabricMaterial> field);
 
-    std::vector<uint32_t> colorSizes;
+    uint32_t linearIterations;
     ComputePipeline* pipeline;
     ComputePipeline* elastic = nullptr;
     BufferRegion data, targets, weights, multipliers;

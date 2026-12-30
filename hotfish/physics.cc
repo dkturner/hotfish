@@ -314,7 +314,7 @@ public:
         std::vector<std::array<Index, 8>> uniforms;
         if (fabric) {
             storage = fabricBindings();
-            for (Index mode = 0; mode < 5 + fabric->colorSizes.size(); ++mode)
+            for (Index mode = 0; mode < 9; ++mode)
                 uniforms.push_back({parameters.counts[0], parameters.counts[1], parameters.batch[1],
                                     parameters.steps[0], mode, std::bit_cast<Index>(parameters.timing[3]),
                                     parameters.offsets[2], parameters.search[2]});
@@ -344,8 +344,15 @@ public:
             }
             if (fabric) {
                 fabricPass(1);
-                for (Index sweep = 0; sweep < parameters.steps[0]; ++sweep)
-                    for (Index c = 0; c < fabric->colorSizes.size(); ++c) fabricPass(5 + c, fabric->colorSizes[c]);
+                if (fabric->elastic) {
+                    for (Index sweep = 0; sweep < parameters.steps[0]; ++sweep) {
+                        fabricPass(5, fabric->realCount);  // Linearise once per Newton step.
+                        for (Index i = 0; i < fabric->linearIterations; ++i) {
+                            fabricPass(6, fabric->realCount);  // Apply the full tangent.
+                            fabricPass(i + 1 == fabric->linearIterations ? 8 : 7);
+                        }
+                    }
+                }
                 fabricPass(4);
             }
         }
@@ -1234,14 +1241,21 @@ FabricStrain Model::fabricStrain(DeformableBody body, const tensor::Expr& positi
             bending(2)};
 }
 
+tensor::Expr FabricStrain::energy(const FabricCoefficients& m) const {
+    using namespace tensor;
+    auto u = where(less(warp, 0), m.warpCompression, m.warp);
+    auto v = where(less(weft, 0), m.weftCompression, m.weft);
+    auto membrane = u * warp * warp + v * weft * weft + m.shear * shear * shear + 2.f * m.coupling * warp * weft;
+    auto bending = m.warpBending * kuu * kuu + 2.f * m.twist * kuv * kuv + m.weftBending * kvv * kvv;
+    auto result = .5f * area * (membrane + bending);
+    return result.shape().empty() ? result : sum(result, 0);
+}
+
 tensor::Expr FabricStrain::energy(const tensor::Expr& warpStiffness, const tensor::Expr& weftStiffness,
                                   const tensor::Expr& shearStiffness, const tensor::Expr& bendingStiffness,
                                   const tensor::Expr& coupling) const {
-    auto membrane = warpStiffness * warp * warp + weftStiffness * weft * weft + shearStiffness * shear * shear +
-                    2.f * coupling * warp * weft;
-    auto bending = bendingStiffness * (kuu * kuu + 2.f * kuv * kuv + kvv * kvv);
-    auto result = .5f * area * (membrane + bending);
-    return result.shape().empty() ? result : tensor::sum(result, 0);
+    return energy({warpStiffness, weftStiffness, shearStiffness, bendingStiffness, 0, coupling, 0,
+                   bendingStiffness, bendingStiffness, bendingStiffness, warpStiffness, weftStiffness});
 }
 
 void Model::setFabricEnergy(DeformableBody body, const FabricLaw& law, FabricTangent tangent) {
@@ -1273,6 +1287,24 @@ VertexBlock Model::fabricBlocks(DeformableBody body, tensor::Expr positions, ten
         if (x.shape() != shape || x.dtype() != DType::float32)
             throw std::invalid_argument("expected float32 (controls, 3) panel positions");
     return detail::fabricBlocks(p, positions, previous, dt);
+}
+
+tensor::Expr Model::fabricTangentProduct(DeformableBody body, tensor::Expr positions, tensor::Expr previous,
+                                         tensor::Expr direction, float dt) const {
+    checkPositive(dt, "fabric timestep");
+    const auto& p = impl->fabric.panels.at(Index(body));
+    for (const auto& x : {positions, previous, direction})
+        if (x.shape() != tensor::Shape{indexOf(p.areas.size()), 3} || x.dtype() != DType::float32)
+            throw std::invalid_argument("expected float32 (controls, 3) panel fields");
+    return detail::fabricTangentProduct(p, positions, previous, direction, dt);
+}
+
+tensor::Expr Model::fabricSolve(tensor::Expr positions, tensor::Expr previous, float dt, const VertexBlock& external,
+                                std::span<const uint32_t> mapping, uint32_t linearIterations) const {
+    checkPositive(dt, "fabric timestep");
+    if (impl->fabric.panels.empty() || impl->fabric.panels.size() != impl->soft.size())
+        throw std::invalid_argument("fabric_solve requires spline panels only");
+    return detail::fabricSolve(impl->fabric, positions, previous, dt, external, mapping, linearIterations);
 }
 
 uint32_t Model::fabricPointCount(DeformableBody body) const {
@@ -1396,6 +1428,8 @@ struct World::Impl {
             extended = model.topology;
             solver.fabric = std::make_shared<detail::FabricPass>(*resources, model.fabric, extended, batch,
                                       !model.rigid.empty() || settings.softContactDistance > 0);
+            if (!settings.fabricLinearIterations) throw std::invalid_argument("expected positive fabric linear iterations");
+            solver.fabric->linearIterations = settings.fabricLinearIterations;
             for (const auto& [id,p] : model.fabric.panels) panels.emplace(id,p.surface);
         }
         const auto& topology = solver.fabric ? extended : model.topology;

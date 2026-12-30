@@ -4,7 +4,7 @@
 // ordered updates, group reduction and rigid world storage live here.
 
 // Contact transfer and projection use one group per environment. The elastic
-// solve uses a group per control. No two controls in a color share a span.
+// tangent uses a group per control and the PCG reduction one per environment.
 #ifdef ELASTIC
 // Each nonempty span contributes sixteen quadrature points.
 layout(local_size_x=16) in;
@@ -18,7 +18,7 @@ layout(std430,binding=3) readonly buffer Model { vec4 model[]; };
 layout(std430,binding=4) readonly buffer Tables { uvec4 data[]; };
 layout(std430,binding=5) buffer Targets { float targets[]; };
 layout(std430,binding=6) buffer Weights { float weights[]; };
-layout(std430,binding=7) buffer Multipliers { vec4 multipliers[]; };
+layout(std430,binding=7) coherent buffer Multipliers { vec4 multipliers[]; };
 layout(std430,binding=8) readonly buffer Status { uint status[]; };
 layout(std430,binding=9) readonly buffer Source { float src[]; };
 layout(std430,binding=10) readonly buffer Field { vec4 coefficients[]; };
@@ -79,10 +79,31 @@ void predict(uint i) {
 // form in the rest warp/weft frame. The bending derivative includes d(normal).
 shared vec3 gradient[gl_WorkGroupSize.x];
 shared mat3 hessian[gl_WorkGroupSize.x];
-void solve(uint i, uint lane) {
-    float im=model[2*i].w;
-    if (im==0 || state[base+3*i+1].w==0) return;
-    vec3 x=point(i);
+// The constraint multipliers are reset after elasticity. Reuse their space
+// for r, p, Ap, accumulated displacement and the six diagonal block entries.
+uint scratch(uint i) { return 6u*(env*count+i); }
+vec3 precondition(uint s, vec3 rhs) {
+    vec4 a=multipliers[s+4];
+    vec2 b=multipliers[s+5].xy;
+    float scale=max(1e-20,max(a.x,max(a.w,b.y)));
+    mat3 block=mat3(a.x,a.y,a.z,a.y,a.w,b.x,a.z,b.x,b.y)/scale;
+    rhs/=scale;
+    vec3 change;
+    // @solve
+    return change;
+}
+void assemble(uint i, uint lane) {
+    uint s=scratch(i);
+    if (model[2*i].w==0 || state[base+3*i+1].w==0 || data[data[0].w+i].y==0) {
+        if (lane==0 && mode==5) {
+            for (uint j=0;j<6;++j) multipliers[s+j]=vec4(0);
+            multipliers[s+4]=vec4(1,0,0,1);
+            multipliers[s+5].y=1;
+        }
+        return;
+    }
+    float im=1.0;
+    float mass=1.0/model[2*i].w;
     vec3 g=vec3(0);
     mat3 H=mat3(0);
     uvec2 refs=data[data[0].w+i].xy;
@@ -92,16 +113,22 @@ void solve(uint i, uint lane) {
         vec4 ref=uintBitsToFloat(data[q]);
         uvec3 record=data[q+1].xyz;
         vec4 k=coefficients[record.x];
-        vec2 material=coefficients[record.x+1].xy;
-        vec3 U=vec3(0), V=U, A=U, B=U, C=U, dU=U, dV=U;
+        vec4 material=coefficients[record.x+1], extra=coefficients[record.x+2];
+        vec3 U=vec3(0), V=U, A=U, B=U, C=U;
+        vec3 oldU=U, oldV=U, oldA=U, oldB=U, oldC=U;
+        vec3 pU=U, pV=U, pA=U, pB=U, pC=U;
         for (uint l=0; l<SUPPORT_WIDTH; ++l) {
             uint b=q+2+2*l;
             vec3 w=uintBitsToFloat(data[b].yzw);
             vec2 t=uintBitsToFloat(data[b+1].xy);
             uint id=data[b].x;
-            vec3 p=point(id), dp=p-previous(id);
+            vec3 p=point(id), o=previous(id);
             U+=w.x*p; V+=w.y*p; A+=w.z*p; B+=t.x*p; C+=t.y*p;
-            dU+=w.x*dp; dV+=w.y*dp;
+            oldU+=w.x*o; oldV+=w.y*o; oldA+=w.z*o; oldB+=t.x*o; oldC+=t.y*o;
+            if (mode==6) {
+                vec3 d=multipliers[scratch(id)+1].xyz;
+                pU+=w.x*d; pV+=w.y*d; pA+=w.z*d; pB+=t.x*d; pC+=t.y*d;
+            }
         }
         vec3 w=uintBitsToFloat(data[link.y].yzw);
         vec2 secondWeights=uintBitsToFloat(data[link.y+1].xy);
@@ -118,10 +145,67 @@ void solve(uint i, uint lane) {
         barrier();
     }
     if (lane==0) {
-        vec3 target=state[base+3*i+1].xyz;
-        vec3 change;
-        // @solve
-        put(i,x+change);
+        if (mode==6) {
+            multipliers[s+2]=vec4(gradient[0]+mass*multipliers[s+1].xyz,0);
+            return;
+        }
+        mat3 D=hessian[0]+mat3(mass);
+        multipliers[s+4]=vec4(D[0],D[1].y);
+        multipliers[s+5]=vec4(D[1].z,D[2].z,0,0);
+        vec3 r=mass*(state[base+3*i+1].xyz-point(i))-gradient[0];
+        vec3 z=precondition(s,r);
+        multipliers[s]=vec4(r,dot(r,z));
+        multipliers[s+1]=vec4(z,0);
+        multipliers[s+3]=vec4(0);
+    }
+}
+
+vec3 reduceSum(uint lane,vec3 value) {
+    barrier();
+    gradient[lane]=value;
+    barrier();
+    for (uint n=gl_WorkGroupSize.x/2;n>0;n/=2) {
+        if (lane<n) gradient[lane]+=gradient[lane+n];
+        barrier();
+    }
+    return gradient[0];
+}
+
+// One independent PCG history per environment. Mode 8 commits the last
+// iterate. A non-positive curvature truncates the solve for exact tangents.
+void advance(uint lane) {
+    vec3 sums=vec3(0);
+    for (uint i=lane;i<count;i+=gl_WorkGroupSize.x) {
+        uint s=scratch(i);
+        sums.xy+=vec2(multipliers[s].w,dot(multipliers[s+1].xyz,multipliers[s+2].xyz));
+    }
+    sums=reduceSum(lane,sums);
+    float rho=sums.x;
+    bool positive=sums.y>1e-25;
+    float alpha=positive ? rho/sums.y : 0;
+    float next=0;
+    for (uint i=lane;i<count;i+=gl_WorkGroupSize.x) {
+        uint s=scratch(i);
+        vec3 p=multipliers[s+1].xyz;
+        vec4 delta=multipliers[s+3];
+        delta.xyz+=(positive ? alpha : 1-delta.w)*p;
+        if (mode==8) {
+            put(i,point(i)+delta.xyz);
+        } else {
+            multipliers[s+3]=vec4(delta.xyz,1);
+            vec3 r=positive ? multipliers[s].xyz-alpha*multipliers[s+2].xyz : vec3(0);
+            vec3 z=precondition(s,r);
+            float rz=dot(r,z);
+            next+=rz;
+            multipliers[s]=vec4(r,rz);
+            multipliers[s+2]=vec4(z,0);
+        }
+    }
+    if (mode==8) return;
+    float beta=reduceSum(lane,vec3(next,0,0)).x/max(rho,1e-25);
+    for (uint i=lane;i<count;i+=gl_WorkGroupSize.x) {
+        uint s=scratch(i);
+        multipliers[s+1].xyz=multipliers[s+2].xyz+beta*multipliers[s+1].xyz;
     }
 }
 
@@ -130,9 +214,9 @@ void main() {
     env=gl_WorkGroupID.x;
     base=env*stride;
     count=data[0].x;
-    uvec2 bucket=data[data[1].x+(mode-5)].xy;
     uint j=gl_WorkGroupID.y+gl_NumWorkGroups.y*gl_WorkGroupID.z;
-    if (j<bucket.y) solve(data[bucket.x+j].x,gl_LocalInvocationIndex);
+    if (mode>=7) advance(gl_LocalInvocationIndex);
+    else if (j<count) assemble(j,gl_LocalInvocationIndex);
 }
 #endif
 

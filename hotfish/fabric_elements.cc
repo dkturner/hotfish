@@ -3,6 +3,8 @@
 
 #define HOTFISH_SAUCE
 #include <algorithm>
+#include <hotfish/vertex.hpp>
+#include <numeric>
 #include <set>
 #include <stdexcept>
 
@@ -21,29 +23,20 @@ using V = std::array<Expr, 3>;
 using M = std::array<Expr, 6>;
 
 Energy::Energy(const FabricLaw& law, FabricTangent t) : tangent(t) {
-    for (auto name : {"warp", "weft", "shear", "kuu", "kuv", "kvv", "E1", "E2", "G", "B", "tau", "C"})
+    for (auto name : {"warp", "weft", "shear", "kuu", "kuv", "kvv", "E1", "E2", "G", "B", "tau", "C", "tauB", "B1",
+                      "B2", "Bt", "C1", "C2"})
         inputs.push_back(parameter(name));
     auto& x = inputs;
     FabricStrain s{1, x[0], x[1], x[2], x[3], x[4], x[5]};
-    FabricCoefficients m{x[6], x[7], x[8], x[9], x[10], x[11]};
-    density = law ? law(s, m) : s.energy(m.warp, m.weft, m.shear, m.bending, m.coupling);
+    FabricCoefficients m{x[6], x[7], x[8], x[9], x[10], x[11], x[12], x[13], x[14], x[15], x[16], x[17]};
+    density = law ? law(s, m) : s.energy(m);
     // Reject captured tensor inputs and non-pointwise expressions at declaration.
     mapElements(inputs, std::array{density}, inputs);
 }
 
 Expr Energy::evaluate(const FabricStrain& s, const FabricMaterial& m) const {
-    List args{s.warp,
-              s.weft,
-              s.shear,
-              s.kuu,
-              s.kuv,
-              s.kvv,
-              m.warpStiffness,
-              m.weftStiffness,
-              m.shearStiffness,
-              m.bendingStiffness,
-              m.damping,
-              m.coupling};
+    List args{s.warp, s.weft, s.shear, s.kuu, s.kuv, s.kvv};
+    for (auto c : m.coefficients()) args.emplace_back(c);
     return sum(s.area * mapElements(inputs, std::array{density}, args).front(), 0);
 }
 
@@ -99,67 +92,93 @@ struct Kernel {
     std::string code() const { return ElementEmitter::emit(inputs, sources, outputs, destinations); }
 };
 
-Kernel element(const Energy& law) {
-    Kernel k;
-    auto U = k.vec("U"), Vv = k.vec("V"), A = k.vec("A"), B = k.vec("B"), C = k.vec("C");
-    auto du = k.vec("dU"), dv = k.vec("dV");
-    auto w = k.vec("w");
-    V dd{w[2], k.in("secondWeights.x"), k.in("secondWeights.y")};
-    auto rest = k.vec("ref.yzw");
-    auto scale = k.in("ref.x") * k.in("im");
-    auto h = k.in("h");
-    auto mod = k.vec("k");
-    auto bending = k.in("k.w"), damping = k.in("material.x"), coupling = k.in("material.y");
-    auto beta = damping / h;
-    // A virtual displacement of the incident control only. Strain and the
-    // shape operator both depend on its displacement, including d(normal).
-    V dx{parameter("dx"), parameter("dy"), parameter("dz")};
-    auto u = U + w[0] * dx, v = Vv + w[1] * dx;
+// First and second surface derivatives in the reference grain frame.
+using Jet = std::array<V, 5>;
+
+List strains(const Jet& jet, const V& rest) {
+    const auto& [u, v, a, b, c] = jet;
     auto normal = cross(u, v);
     auto jac2 = dot(normal, normal);
     auto n = (1.f / sqrt(maximum(jac2, 1e-16f))) * normal;
     auto valid = greater(jac2, 1e-16f);
-    List strain{.5f * (dot(u, u) - 1.f), .5f * (dot(v, v) - 1.f), dot(u, v)};
-    int j = 0;
-    for (auto z : {A, B, C}) {
-        strain.push_back(valid * (dot(n, z + dd[j] * dx) - rest[j]));
-        ++j;
+    return {.5f * (dot(u, u) - 1.f),       .5f * (dot(v, v) - 1.f),       dot(u, v),
+            valid * (dot(n, a) - rest[0]), valid * (dot(n, b) - rest[1]), valid * (dot(n, c) - rest[2])};
+}
+
+// The tangent product is the mixed derivative with respect to one control
+// displacement and a simultaneous perturbation of every incident control.
+Kernel element(const Energy& law, bool product = false) {
+    Kernel k;
+    auto jet = [&](std::string prefix) -> Jet {
+        return {k.vec(prefix + "U"), k.vec(prefix + "V"), k.vec(prefix + "A"), k.vec(prefix + "B"),
+                k.vec(prefix + "C")};
+    };
+    auto current = jet(""), previous = jet("old");
+    auto w = k.vec("w");
+    std::array<Expr, 5> weights{w[0], w[1], w[2], k.in("secondWeights.x"), k.in("secondWeights.y")};
+    auto rest = k.vec("ref.yzw");
+    auto scale = k.in("ref.x") * k.in("im");
+    auto h = k.in("h");
+    List material;
+    for (auto word : {"k", "material", "extra"})
+        for (auto channel : {".x", ".y", ".z", ".w"}) material.push_back(k.in(std::string(word) + channel));
+
+    V dx{parameter("dx"), parameter("dy"), parameter("dz")};
+    List variables(dx.begin(), dx.end());
+    for (int j = 0; j < 5; ++j) current[j] = current[j] + weights[j] * dx;
+    if (product) {
+        auto direction = jet("p");
+        variables.push_back(parameter("step"));
+        for (int j = 0; j < 5; ++j) current[j] = current[j] + variables.back() * direction[j];
     }
-    // Linearise kinematics for Gauss-Newton. The exact option retains
-    // geometric stiffness. Viscous strain uses the current strain rate.
-    V rate{dot(U, du), dot(Vv, dv), dot(U, dv) + dot(Vv, du)};
-    List values;
-    StreamInputIndex displacements(dx);
+    StreamInputIndex displacements(variables);
     auto atZero = [&](std::span<const Expr> outputs) {
         return displacements.substitute(outputs, [](size_t) { return Expr(0); });
     };
-    for (int i = 0; i < 6; ++i) {
-        auto s = strain[i];
-        if (law.tangent == FabricTangent::GaussNewton) {
-            auto atRest = atZero(std::array{s})[0];
-            auto J = vjp(std::array{s}, dx, std::array{Expr(1)});
-            auto grad = atZero(J);
-            auto linear = dot({grad[0], grad[1], grad[2]}, dx);
-            s = atRest + linear;
+    auto now = strains(current, rest), old = strains(previous, rest);
+    if (law.tangent == FabricTangent::GaussNewton) {
+        for (auto& s : now) {
+            auto grad = atZero(vjp(std::array{s}, variables, std::array{Expr(1)}));
+            s = atZero(std::array{s})[0];
+            for (size_t i = 0; i < variables.size(); ++i) s = s + grad[i] * variables[i];
         }
-        if (i < 3) s = s + beta * rate[i];
-        values.push_back(s);
     }
-    values.insert(values.end(), {mod[0], mod[1], mod[2], bending, damping, coupling});
-    auto energy = mapElements(law.inputs, std::array{law.density}, values)[0];
-    auto d = elementDerivatives(energy, dx);
-    auto g = atZero(d.gradient), H = atZero(d.hessian);
-    // Damping multiplies only the membrane tangent. Compute its contribution
-    // from the same law with curvatures held fixed.
-    for (int i = 3; i < 6; ++i) values[i] = atZero(std::array{values[i]})[0];
-    auto membrane = mapElements(law.inputs, std::array{law.density}, values)[0];
-    auto viscous = atZero(elementDerivatives(membrane, dx).hessian);
+    auto evaluate = [&](List values, std::span<const Expr> outputs) {
+        values.insert(values.end(), material.begin(), material.end());
+        return mapElements(law.inputs, outputs, values);
+    };
+    auto density = std::array{law.density};
+    auto energy = evaluate(now, density)[0];
+    // Incremental potential E(s) - E'(s_old).s, up to a constant. For a
+    // quadratic law this is exactly half the squared strain increment
+    // weighted by the modulus. A rigid motion changes neither fundamental
+    // form. Freeze the other group at its old value for mixed custom laws.
+    auto stress = evaluate(old, vjp(density, std::span(law.inputs).first(6), std::array{Expr(1)}));
+    for (int start : {0, 3}) {
+        List values = old;
+        Expr linear(0);
+        for (int i = start; i < start + 3; ++i) {
+            values[i] = now[i];
+            linear = linear + stress[i] * now[i];
+        }
+        auto tau = material[start == 0 ? 4 : 6];
+        energy = energy + (tau / h) * (evaluate(values, density)[0] - linear);
+    }
+
     auto a = scale * h * h;
-    for (int i = 0; i < 3; ++i) k.out("dg[" + std::to_string(i) + "]", a * g[i]);
-    int l = 0;
-    for (int i = 0; i < 3; ++i)
-        for (int j = i; j < 3; ++j, ++l)
-            k.out("dH[" + std::to_string(i) + "][" + std::to_string(j) + "]", a * (H[l] + beta * viscous[l]));
+    if (product) {
+        auto derivative = vjp(std::array{energy}, std::array{variables.back()}, std::array{Expr(1)});
+        auto action = atZero(vjp(derivative, dx, std::array{Expr(1)}));
+        for (int i = 0; i < 3; ++i) k.out("dg[" + std::to_string(i) + "]", a * action[i]);
+    } else {
+        auto d = elementDerivatives(energy, dx);
+        auto g = atZero(d.gradient), H = atZero(d.hessian);
+        for (int i = 0; i < 3; ++i) k.out("dg[" + std::to_string(i) + "]", a * g[i]);
+        int l = 0;
+        for (int i = 0; i < 3; ++i)
+            for (int j = i; j < 3; ++j, ++l)
+                k.out("dH[" + std::to_string(i) + "][" + std::to_string(j) + "]", a * H[l]);
+    }
     k.outputs = ElementEmitter::optimize(k.outputs);
     return k;
 }
@@ -246,10 +265,8 @@ Kernel foldImpulse() {
 
 Kernel blockSolve() {
     Kernel k;
-    auto H = k.mat("hessian[0]");
-    for (int i : {0, 3, 5}) H[i] = H[i] + 1;
-    auto x = k.vec("x"), target = k.vec("target"), g = k.vec("gradient[0]");
-    k.out("change", solve(H, target - x - g));
+    auto H = k.mat("block");
+    k.out("change", solve(H, k.vec("rhs")));
     return k;
 }
 }  // namespace
@@ -263,40 +280,50 @@ void columns(List& args, Expr values) {
     for (uint32_t i = 0; i < values.shape()[axis]; ++i) args.push_back(select(values, axis, i));
 }
 
+// Batched tensor assembly, with rows (quadrature point, support, batch).
+// Keep the five derivatives of the current and previous surfaces fixed
+// while PCG applies the tangent to successive search directions.
 struct Support {
-    struct Color {
-        Ids ids;
-        Floats weights;
-    };
-    Kernel kernel;
-    uint32_t first, points, width;
-    Ids indices;
-    Floats weights, rest;
-    std::vector<Color> colors;
-    List coefficients;
-    bool hasField;
-    Support(const Panel& p, uint32_t offset, const std::optional<Expr>& field, bool panelLocal = false)
-        : kernel(element(p.energy)),
-          first(panelLocal ? 0 : p.first),
-          points(p.quadrature.size()),
-          width(p.quadrature.front().basis.size()),
-          colors(panelLocal ? 0 : width),
-          hasField(field.has_value()) {
-        auto degree = p.surface.degree();
+    Expr ids, weights;
+    List args;
+    Kernel diagonal, action;
+
+    List derivatives(Expr x) const {
+        auto values = materialize(gather(x, ids));
+        List result;
+        for (int j = 0; j < 5; ++j) {
+            auto w = unsqueeze(select(weights, 3, j), 3);
+            result.push_back(sum(w * values, 1));
+        }
+        auto jet = materialize(unsqueeze(concat(result, -1), 1));
+        List columnsOfJet;
+        columns(columnsOfJet, jet);
+        return columnsOfJet;
+    }
+
+    Support(const Panel& p, uint32_t offset, std::span<const uint32_t> mapping, Expr x, Expr old, float dt,
+            const std::optional<Expr>& field = {})
+        : ids(0), weights(0), diagonal(element(p.energy)), action(element(p.energy, true)) {
+        uint32_t points = p.quadrature.size(), width = p.quadrature.front().basis.size();
+        Ids indices;
+        Floats basis, ref;
         for (const auto& q : p.quadrature) {
-            rest.insert(rest.end(), q.curvature.begin(), q.curvature.end());
-            rest.push_back(q.area);
+            ref.insert(ref.end(), q.curvature.begin(), q.curvature.end());
+            ref.push_back(q.area);
             for (auto w : q.basis) {
-                indices.push_back(w.index + first);
-                auto nu = p.surface.shape()[0];
-                auto c = (w.index % nu) % (degree[0] + 1) + (degree[0] + 1) * ((w.index / nu) % (degree[1] + 1));
-                auto components = {w.du, w.dv, w.duu, w.duv, w.dvv};
-                weights.insert(weights.end(), components);
-                if (panelLocal) continue;
-                colors[c].ids.push_back(w.index + first);
-                colors[c].weights.insert(colors[c].weights.end(), components);
+                indices.push_back(mapping.empty() ? w.index : mapping[w.index]);
+                basis.insert(basis.end(), {w.du, w.dv, w.duu, w.duv, w.dvv});
             }
         }
+        ids = constant({points, width}, indices);
+        weights = constant({points, width, 1, 5}, basis);
+        args = derivatives(x);
+        auto previous = derivatives(old);
+        args.insert(args.end(), previous.begin(), previous.end());
+        columns(args, weights);
+        columns(args, constant({points, 1, 1, 4}, ref));
+        args.emplace_back(1.f);
+        args.emplace_back(dt);
         if (field) {
             auto m = *field;
             if (m.shape().size() > 1) {
@@ -304,62 +331,95 @@ struct Support {
                 for (uint32_t i = 0; i < points; ++i) rows[i] = offset + i;
                 m = gather(m, constant({points}, rows));
                 if (m.shape().size() == 2) m = unsqueeze(m, 1);
+                m = unsqueeze(m, 1);
             }
+            List coefficients;
             columns(coefficients, m);
+            if (coefficients.size() == 6) {
+                auto bend = coefficients[3], warp = coefficients[0], weft = coefficients[1];
+                coefficients.insert(coefficients.end(), {0, bend, bend, bend, warp, weft});
+            }
+            args.insert(args.end(), coefficients.begin(), coefficients.end());
         } else {
-            auto m = p.fabric;
-            coefficients = {m.warpStiffness,    m.weftStiffness, m.shearStiffness,
-                            m.bendingStiffness, m.damping,       m.coupling};
+            for (auto value : p.fabric.coefficients()) args.emplace_back(value);
         }
     }
 
-    Expr sweep(Expr x, Expr old, Expr target, Expr massInv, Expr free, float dt) const {
-        auto ids = constant({points, width}, indices);
-        auto basis = constant({points, width, 5}, weights);
-        auto ref = constant({points, 1, 4}, rest);
-        auto n = x.shape()[0];
-        auto block = blockSolve();
-        for (const auto& color : colors) {
-            // Bound reverse-mode fan-in on devices with small descriptor sets.
-            target = materialize(target);
-            old = materialize(old);
-            // Each quadrature point has precisely one incident control of this color.
-            auto control = constant({points}, color.ids);
-            auto row = constant({points, 1, 5}, color.weights);
-            auto values = materialize(gather(x, ids));
-            auto motion = materialize(values - gather(old, ids));
-            List args;
-            for (uint32_t i = 0; i < 7; ++i) {
-                auto w = reshape(select(basis, 2, i % 5), {points, width, 1, 1});
-                columns(args, materialize(sum(w * (i < 5 ? values : motion), 1)));
-            }
-            columns(args, row);
-            columns(args, ref);
-            args.push_back(gather(massInv, control));
-            args.push_back(dt);
-            // Store the broadcast field per color. Its adjoint then reduces a
-            // compact (points,batch,6) array instead of inlining every color's
-            // entire block graph into a single parameter-gradient dispatch.
-            if (hasField) {
-                auto field = stack(coefficients) + full({points, x.shape()[1], 6}, 0);
-                columns(args, materialize(field));
-            } else
-                args.insert(args.end(), coefficients.begin(), coefficients.end());
-            auto terms = mapElements(kernel.inputs, kernel.outputs, args);
-            auto blocks = materialize(scatter_sum(control, materialize(stack(terms)), n));
-            List solveArgs;
-            for (int i = 3; i < 9; ++i) solveArgs.push_back(select(blocks, 2, i));
-            columns(solveArgs, x);
-            columns(solveArgs, target);
-            for (int i = 0; i < 3; ++i) solveArgs.push_back(select(blocks, 2, i));
-            auto dx = stack(mapElements(block.inputs, block.outputs, solveArgs));
-            Floats active(n);
-            for (auto i : color.ids) active[i] = 1;
-            x = materialize(x + dx * unsqueeze(free * constant({n, 1}, active), 2));
+    Expr assemble(uint32_t n, const std::optional<Expr>& direction = {}) const {
+        auto inputs = args;
+        const auto& kernel = direction ? action : diagonal;
+        if (direction) {
+            auto d = derivatives(*direction);
+            inputs.insert(inputs.end(), d.begin(), d.end());
         }
-        return x;
+        auto terms = stack(mapElements(kernel.inputs, kernel.outputs, inputs));
+        return materialize(scatter_sum(ids, materialize(terms), n));
     }
 };
+
+VertexBlock unpackElastic(Expr rows) {
+    auto b = VertexBlock::unpack(reshape(rows, {rows.shape()[0], rows.shape()[1], 3, 3}));
+    return {-b.force, b.hessian};
+}
+
+Expr applySymmetric(Expr H, Expr x) {
+    auto a = select(H, 2, 0), b = select(H, 2, 1), c = select(H, 2, 2);
+    auto d = select(H, 2, 3), e = select(H, 2, 4), f = select(H, 2, 5);
+    auto u = select(x, 2, 0), v = select(x, 2, 1), w = select(x, 2, 2);
+    return stack(std::array{a * u + b * v + c * w, b * u + d * v + e * w, c * u + e * v + f * w});
+}
+
+Expr coupled(const std::vector<Support>& panels, const VertexBlock& external, Expr mobile, uint32_t iterations) {
+    if (!iterations) throw std::invalid_argument("expected positive fabric linear iterations");
+    auto n = external.force.shape()[0];
+    auto assemble = [&](const std::optional<Expr>& direction = {}) {
+        auto rows = panels.front().assemble(n, direction);
+        for (size_t j = 1; j < panels.size(); ++j) rows = rows + panels[j].assemble(n, direction);
+        return materialize(rows);
+    };
+    auto block = unpackElastic(assemble()) + external;
+    auto H = materialize(block.hessian);
+    auto solveBlock = blockSolve();
+    // Scale out units before the positive-definiteness check.
+    auto scale = materialize(maximum(1e-20f, maximum(select(H, 2, 0), maximum(select(H, 2, 3), select(H, 2, 5)))));
+    auto precondition = [&](Expr rhs) {
+        List inputs;
+        columns(inputs, H / unsqueeze(scale, 2));
+        columns(inputs, rhs / unsqueeze(scale, 2));
+        return materialize(mobile * stack(mapElements(solveBlock.inputs, solveBlock.outputs, inputs)));
+    };
+    auto inner = [](Expr a, Expr b) { return materialize(unsqueeze(sum(sum(a * b, 2), 0), 1)); };
+    auto r = materialize(block.force * mobile);
+    auto p = precondition(r);
+    auto rho = inner(r, p);
+    Expr delta(0);
+    for (uint32_t j = 0; j < iterations; ++j) {
+        auto Ap = materialize(applySymmetric(external.hessian, p) + assemble(p));
+        auto curvature = inner(p, Ap);
+        // Truncate at non-positive curvature for indefinite exact tangents.
+        auto alpha =
+            materialize(where(greater(curvature, 1e-25f), rho / maximum(curvature, 1e-25f), j == 0 ? 1.f : 0.f));
+        delta = materialize(delta + alpha * p);
+        if (j + 1 == iterations) break;
+        r = materialize((r - alpha * Ap) * mobile * greater(curvature, 1e-25f));
+        auto z = precondition(r);
+        auto next = inner(r, z);
+        p = materialize(z + (next / maximum(rho, 1e-25f)) * p);
+        rho = next;
+    }
+    return delta;
+}
+
+Expr solvePanels(const FabricModel& model, Expr x, Expr old, float dt, const VertexBlock& external, Expr mobile,
+                 std::span<const uint32_t> mapping, uint32_t iterations, const std::optional<Expr>& field = {}) {
+    std::vector<Support> panels;
+    uint32_t offset = 0;
+    for (const auto& [id, p] : model.panels) {
+        panels.emplace_back(p, offset, mapping.subspan(p.first, p.areas.size()), x, old, dt, field);
+        offset += p.quadrature.size();
+    }
+    return coupled(panels, external, mobile, iterations);
+}
 
 // Direct anchors in an edge or a painted field are independent unless
 // the caller repeated an index. Gather the entire field in one operation.
@@ -467,27 +527,35 @@ struct Projection {
 }  // namespace
 
 VertexBlock fabricBlocks(const Panel& panel, Expr x, Expr previous, float dt) {
-    // All incidences see the same iterate, including those on shared seams.
-    Support s(panel, 0, {}, true);
-    auto ids = constant({s.points, s.width}, s.indices);
-    auto basis = constant({s.points, s.width, 5}, s.weights);
-    auto values = materialize(gather(x, ids));
-    auto motion = materialize(values - gather(previous, ids));
-    List args;
-    for (uint32_t i = 0; i < 7; ++i) {
-        auto w = unsqueeze(select(basis, 2, i % 5), 2);
-        columns(args, unsqueeze(materialize(sum(w * (i < 5 ? values : motion), 1)), 1));
+    Support s(panel, 0, {}, unsqueeze(x, 1), unsqueeze(previous, 1), dt);
+    auto b = unpackElastic(s.assemble(x.shape()[0]));
+    return {select(b.force, 1, 0), select(b.hessian, 1, 0)};
+}
+
+Expr fabricTangentProduct(const Panel& panel, Expr x, Expr old, Expr direction, float dt) {
+    Support s(panel, 0, {}, unsqueeze(x, 1), unsqueeze(old, 1), dt);
+    return select(s.assemble(x.shape()[0], unsqueeze(direction, 1)), 1, 0);
+}
+
+Expr fabricSolve(const FabricModel& model, Expr x, Expr old, float dt, const VertexBlock& ext,
+                 std::span<const uint32_t> mapping, uint32_t iterations) {
+    if (x.shape().size() != 2 || x.shape()[1] != 3 || x.shape() != old.shape() || x.shape() != ext.force.shape() ||
+        ext.hessian.shape() != Shape{x.shape()[0], 6} || x.dtype() != DType::float32 || old.dtype() != DType::float32 ||
+        ext.force.dtype() != DType::float32 || ext.hessian.dtype() != DType::float32)
+        throw std::invalid_argument("expected float32 positions, forces (N, 3) and Hessians (N, 6)");
+    uint32_t size = 0;
+    for (const auto& [id, p] : model.panels) size += p.areas.size();
+    Ids identity;
+    if (mapping.empty()) {
+        if (size != x.shape()[0]) throw std::invalid_argument("expected one position per spline control");
+        identity.resize(size);
+        std::iota(identity.begin(), identity.end(), 0);
+        mapping = identity;
     }
-    columns(args, basis);
-    columns(args, constant({s.points, 1, 4}, s.rest));
-    args.emplace_back(1.f);
-    args.emplace_back(dt);
-    args.insert(args.end(), s.coefficients.begin(), s.coefficients.end());
-    auto terms = materialize(stack(mapElements(s.kernel.inputs, s.kernel.outputs, args)));
-    auto n = x.shape()[0];
-    auto blocks = materialize(scatter_sum(ids, terms, n));
-    auto b = VertexBlock::unpack(reshape(blocks, {n, 3, 3}));
-    return {-b.force, b.hessian};
+    if (mapping.size() != size || std::ranges::any_of(mapping, [&](auto i) { return i >= x.shape()[0]; }))
+        throw std::invalid_argument("invalid spline control mapping");
+    VertexBlock external{unsqueeze(ext.force, 1), unsqueeze(ext.hessian, 1)};
+    return select(solvePanels(model, unsqueeze(x, 1), unsqueeze(old, 1), dt, external, 1, mapping, iterations), 1, 0);
 }
 
 StateExpressions::Deformable fabricStep(const FabricModel& model, const SoftTopology& topology, Vec3 gravity,
@@ -513,8 +581,9 @@ StateExpressions::Deformable fabricStep(const FabricModel& model, const SoftTopo
     require(fields.targets, {rows, 3});
     if (fields.material) {
         auto s = fields.material->shape();
-        if (s != Shape{6} && s != Shape{points, 6} && s != Shape{points, batch, 6})
-            throw std::invalid_argument("expected material columns (warp,weft,shear,bending,damping,coupling)");
+        auto valid = [&](uint32_t c) { return s == Shape{c} || s == Shape{points, c} || s == Shape{points, batch, c}; };
+        if ((!valid(6) && !valid(12)) || fields.material->dtype() != DType::float32)
+            throw std::invalid_argument("expected 6 or 12 float32 material columns");
     }
     Floats masses;
     for (auto& vertex : topology.vertices) masses.push_back(vertex.inverseMass);
@@ -549,14 +618,16 @@ StateExpressions::Deformable fabricStep(const FabricModel& model, const SoftTopo
         }
         start += set.size();
     }
-    std::vector<Support> panels;
-    uint32_t offset = 0;
-    for (auto& [id, p] : model.panels) {
-        panels.emplace_back(p, offset, fields.material);
-        offset += p.quadrature.size();
+    Ids ids(n);
+    std::iota(ids.begin(), ids.end(), 0);
+    auto mass = unsqueeze(1.f / maximum(inv, 1e-30f), 2);
+    auto free = unsqueeze(mobile, 2);
+    for (uint32_t i = 0; i < iterations; ++i) {
+        auto inertia = inertiaBlock(x, target);
+        VertexBlock external{mass * inertia.force, mass * inertia.hessian};
+        auto change = solvePanels(model, x, old, dt, external, free, ids, fields.linearIterations, fields.material);
+        x = materialize(x + change);
     }
-    for (uint32_t i = 0; i < iterations; ++i)
-        for (auto& panel : panels) x = panel.sweep(x, old, target, inv, mobile, dt);
     auto mobility = materialize(inv * mobile);
     for (uint32_t i = 0; i < iterations; ++i)
         for (auto& row : constraints) {
@@ -589,7 +660,10 @@ std::string elementShader(const FabricModel& fabric, bool elastic) {
         std::string body = "vec3 dg; mat3 dH=mat3(0);\n";
         std::map<std::string, std::vector<size_t>> laws;
         size_t index = 0;
-        for (auto& [id, p] : fabric.panels) laws[element(p.energy).code()].push_back(index++);
+        for (auto& [id, p] : fabric.panels) {
+            auto code = "if (mode==6) " + element(p.energy, true).code() + " else " + element(p.energy).code();
+            laws[code].push_back(index++);
+        }
         for (auto& [code, ids] : laws) {
             if (laws.size() > 1) {
                 std::string cond;

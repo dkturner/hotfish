@@ -143,6 +143,129 @@ class Splines(unittest.TestCase):
         with self.assertRaises(ValueError):
             model.fabric_blocks(body, x, x[0], dt)
 
+    def test_objective_damping(self):
+        panel = geom.BSplineSurface.rectangle(1, 1, (2, 3), degree=2)
+        model = physics.Model()
+        body = model.add_shell(panel, poncho.wool())
+        rest = np.array(panel.control_points, np.float32) - [.5, .5, 0]
+        x, old = [tensor.input(name, rest.shape) for name in ("x", "old")]
+        dt = 1/60
+        moving = model.fabric_blocks(body, x, old, dt).force
+        stationary = model.fabric_blocks(body, x, x, dt).force
+        angle = np.deg2rad(5)
+        a, b = np.cos(angle), np.sin(angle)
+        for curved in (False, True):
+            q = rest.copy()
+            if curved:
+                q[:, 2] = q[:, 0]**2 + .2*q[:, 0]*q[:, 1]
+            rotated = q @ np.array([[a, -b, 0], [b, a, 0], [0, 0, 1]])
+            rotated = rotated @ np.array([[1, 0, 0], [0, a, -b], [0, b, a]])
+            f, = evaluate([x, old], [(moving-stationary)/dt**2], [upload(rotated).view, upload(q).view])
+            np.testing.assert_allclose(f, 0, atol=1e-4)
+
+    def test_directional_bending_and_damping(self):
+        panel = geom.BSplineSurface.rectangle(1, 1, degree=2)
+        model = physics.Model()
+        material = physics.FabricMaterial(warp_stiffness=0, weft_stiffness=0, shear_stiffness=0,
+                    warp_bending_stiffness=.1, weft_bending_stiffness=.4, twist_stiffness=.2,
+                    bending_damping=.01)
+        body = model.add_shell(panel, material)
+        q = np.array(panel.control_points, np.float32)
+        x = tensor.input("x", q.shape)
+        static = model.fabric_blocks(body, x, x, .005)
+        moving = model.fabric_blocks(body, x, tensor.constant(q), .005)
+        energy = model.fabric_energy(body, x)
+        energies = []
+        for axis in (0, 1):
+            bent = q.copy()
+            bent[:, 2] = .3*(q[:, axis]-.5)**2
+            e, a, b = evaluate([x], [energy, static.force, moving.force], [upload(bent).view])
+            energies.append(float(e))
+            self.assertGreater(np.linalg.norm(a), 1e-8)
+            np.testing.assert_allclose(b, 3*a, atol=1e-10)
+        self.assertAlmostEqual(energies[1]/energies[0], 4., places=4)
+        twisted = q.copy()
+        twisted[:, 2] = .2*(q[:, 0]-.5)*(q[:, 1]-.5)
+        strain = model.fabric_strain(body, x)
+        e, twist = evaluate([x], [energy, tensor.sum(strain.area*strain.kuv**2, 0)], [upload(twisted).view])
+        self.assertAlmostEqual(float(e/twist), .2, places=5)
+
+    def test_compression_and_fields(self):
+        panel = geom.BSplineSurface.rectangle(1, 1, degree=2)
+        model = physics.Model(gravity=(0, 0, 0))
+        material = physics.FabricMaterial(warp_stiffness=600, weft_stiffness=800, warp_compression_stiffness=60,
+                                         weft_compression_stiffness=160, bending_damping=.002)
+        body = model.add_shell(panel, material)
+        q = np.array(panel.control_points, np.float32)
+        x = tensor.input("x", q.shape)
+        for axis, moduli in enumerate(((600, 60), (800, 160))):
+            for sign, modulus in zip((1, -1), moduli):
+                compressed = q.copy()
+                compressed[:, axis] *= np.sqrt(1 + sign*.1)
+                e, = evaluate([x], [model.fabric_energy(body, x)], [upload(compressed).view])
+                self.assertAlmostEqual(float(e), .5*modulus*.05**2, places=5)
+        world = model.compile(device, physics.AVBD(iterations=1, fabric_linear_iterations=3))
+        for bad in (dict(warp_compression_stiffness=-1), dict(twist_stiffness=float("nan")),
+                    dict(warp_compression_stiffness=0, coupling=1), dict(bending_damping=-.1)):
+            with self.assertRaises(ValueError):
+                world.set_fabric_material(body, physics.FabricMaterial(**bad))
+        other = physics.FabricMaterial(warp_compression_stiffness=0, twist_stiffness=.03,
+                                       weft_bending_stiffness=.1, bending_damping=.01)
+        materials = [material, other]*(model.fabric_point_count(body)//2)
+        world.set_fabric_material(body, materials)
+        velocity = q*[-2., -.6, 0.]
+        velocity[:, 2] = q[:, 0]*q[:, 1]
+        world.set_vertex_velocities(body, velocity)
+        world.step(.01)
+        fields = np.array([m.coefficients() for m in materials], np.float32)
+        state = model.state_inputs()
+        coeff = tensor.input("coeff", fields.shape)
+        out = model.fabric_step(state, .01, linear_iterations=3, material=coeff)
+        result, = evaluate([*state, coeff], [out.deformable_position],
+                           [upload(a).view for a in (q[:, None], velocity[:, None], fields)])
+        np.testing.assert_allclose(result[:, 0], read(world.positions(body)), atol=2e-6)
+
+    def test_full_tangent_and_solve(self):
+        panel = geom.BSplineSurface.rectangle(1, 1, degree=2)
+        model = physics.Model()
+        body = model.add_shell(panel, poncho.wool())
+        # Differentiate the force independently of the mixed-derivative kernel.
+        model.set_fabric_energy(body, lambda s, m: s.energy(m), physics.FabricTangent.EXACT)
+        rest = np.array(panel.control_points, np.float32)
+        q = rest * [1.1, 1.05, 1.]
+        q[:, 2] = .1*q[:, 0]*q[:, 1]
+        x, d = (tensor.input(name, rest.shape) for name in ("x", "d"))
+        old = tensor.constant(rest)
+        dt = .008
+        force = model.fabric_blocks(body, x, old, dt).force
+        product = model.fabric_tangent_product(body, x, old, d, dt)
+        direction = np.zeros_like(rest)
+        direction[4] = [1, .5, -.3]
+        h = .001
+        args = [upload(q).view, upload(direction).view]
+        action, = evaluate([x, d], [product], args)
+        plus, = evaluate([x], [force], [upload(q+h*direction).view])
+        minus, = evaluate([x], [force], [upload(q-h*direction).view])
+        np.testing.assert_allclose(action, (minus-plus)/(2*h), atol=3e-6, rtol=.003)
+        self.assertGreater(np.linalg.norm(action[0]), 1e-5)
+
+        # Dense reference for a tiny panel, including inertia. Only the
+        # centre control is loaded. Neighbours must move in the same solve.
+        program = tensor.compile(device, [x, d], [product])
+        buf = tensor.Tensor(device, rest.shape, host_visible=True)
+        cols = []
+        for v in np.eye(rest.size):
+            program.run(device, [args[0], upload(v.reshape(q.shape)).view], [buf.view])
+            cols.append(read(buf.view).flatten())
+        K = np.array(cols).T
+        np.testing.assert_allclose(K, K.T, atol=1e-7)
+        mass = .1
+        ext = physics.inertia_block(x, x+d, mass)
+        delta = model.fabric_solve(x, old, dt, ext, linear_iterations=6)
+        f, actual = evaluate([x, d], [force, delta], args)
+        expected = np.linalg.solve(K + mass*np.eye(rest.size), (f + mass*direction).ravel())
+        np.testing.assert_allclose(actual.ravel(), expected, atol=2e-6)
+
     def test_custom_law_and_field(self):
         panel = geom.BSplineSurface.rectangle(1, 1, (1, 1), degree=2)
         model = physics.Model(gravity=(0, 0, 0))

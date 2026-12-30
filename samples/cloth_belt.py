@@ -85,7 +85,10 @@ def wool():
     # Illustrative woven cloth. At 2% Green strain the warp and weft
     # resultants are 12 and 17 N/m. A 0.1 shear gives 10.5 N/m.
     return physics.FabricMaterial(area_density=.32, warp_stiffness=600, weft_stiffness=850,
-                                  shear_stiffness=105, bending_stiffness=.00045, damping=.005)
+                                  shear_stiffness=105, bending_stiffness=.00045, damping=.005,
+                                  bending_damping=.003, warp_bending_stiffness=.00035,
+                                  weft_bending_stiffness=.00060, twist_stiffness=.00040,
+                                  warp_compression_stiffness=300, weft_compression_stiffness=425)
 
 
 class ContactGrid:
@@ -384,17 +387,17 @@ class Outfit:
 
         step = tensor.StreamGraph(device)
         step.stage(index.contacts(self.positions, DT, physics.NormalBarrier(1800), physics.Coulomb(.98, .006)))
-        p, ids = step.input(accepted), step.input(panel_ids)
-        x0 = step.input(self.control_x)[ids].reshape(2, -1, 3)
-        iterate = p[ids].reshape(2, -1, 3)
-        elastic = [model.fabric_blocks(body, iterate[i], x0[i], DT).packed() for i, body in enumerate(bodies)]
-        blocks = tensor.scatter_sum(ids, tensor.concat(elastic), k)
+        p = step.input(accepted)
+        # Assemble physical blocks on shared rows. The shell solve applies
+        # stiffness across every overlapping basis function in both panels.
         pin = step.input(pins)
         tension = physics.inertia_block(p[pin], step.input(self.targets)).packed()*step.input(stiffness)
-        blocks = blocks + tensor.scatter_sum(pin, tension, k)
+        blocks = tensor.scatter_sum(pin, tension, k)
         blocks = blocks + grid.transpose(step, step.input(index.blocks)[step.input(cloth_ids)])
         inertia = physics.inertia_block(p, step.input(target), drag)
-        delta = (inertia + physics.VertexBlock.unpack(tensor.materialize(blocks/step.input(mass)))).solve()
+        blocks = blocks + inertia.packed()*step.input(mass)
+        external = physics.VertexBlock.unpack(tensor.materialize(blocks))
+        delta = model.fabric_solve(p, step.input(self.control_x), DT, external, mapping=mapping)
         rows = step.input(rope_ids)
         step.output(step.input(current)[rows], self.rods.positions)
         step.output(step.input(index.blocks)[rows], rope_blocks)
@@ -415,7 +418,14 @@ class Outfit:
         impulse = graph.input(self.velocity)-speed
         q = graph.input(accepted)
         old_q = graph.snapshot(q)
-        change = graph.snapshot(grid.correction(graph, (body-before)[rows]))
+        # A single area average dilutes an isolated contact at a free edge.
+        # Resample the correction and transfer the unmet normal displacement.
+        required = graph.snapshot((body-before)[rows])
+        change = graph.snapshot(grid.correction(graph, required))
+        achieved = grid.sample(graph, change)
+        ratio = tensor.sum(achieved*required, 1)/tensor.maximum(tensor.sum(required*required, 1), 1e-20)
+        unmet = required*tensor.maximum(0., 1-ratio)[:, None]
+        change = graph.snapshot(change + grid.correction(graph, unmet))
         move(graph, old_q+change, body[rope_rows])
 
         def reached(actual, requested):

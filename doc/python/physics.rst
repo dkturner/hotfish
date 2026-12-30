@@ -180,29 +180,64 @@ and damping in seconds. ``grain_angle`` rotates the warp from the u tangent
 in radians. An isotropic ``ElasticMaterial`` uses plane stress and converts
 volume density to area density with the shell thickness.
 
-The solver uses 4 × 4 Gauss quadrature per nonempty span. The default law
-combines Green strain and changes of curvature. To declare a different
-law, supply a scalar tensor expression for the energy **per unit rest
-area** before compiling the world. This example stiffens the warp at
-large strains and makes the weft twice as resistant to bending.
+The solver integrates each nonempty span using 4 × 4 Gauss quadrature.
+Warp and weft have independent tensile and compressive moduli. For each
+direction the sign of its Green strain selects the modulus. Stress is
+continuous at zero, where the tangent uses the tensile modulus. If
+``coupling`` is nonzero its square must be no larger than the product of
+the smaller warp modulus and the smaller weft modulus.
+
+.. code-block:: python
+
+   woven = physics.FabricMaterial(
+       area_density=.32, warp_stiffness=600, weft_stiffness=850, shear_stiffness=105,
+       warp_compression_stiffness=300, weft_compression_stiffness=425,
+       warp_bending_stiffness=.00035, weft_bending_stiffness=.00060,
+       twist_stiffness=.00040, damping=.005, bending_damping=.003)
+
+Omitting a compression modulus uses the tensile modulus. Omitted warp,
+weft and twist rigidities each inherit ``bending_stiffness``. Bending energy
+per unit area is half the weighted sum of squared curvature changes
+along warp and weft, plus ``twist_stiffness * kuv**2``.
+
+``damping`` and ``bending_damping`` are independent relaxation times for
+the membrane and curvature. Bending damping defaults to zero. Both use
+the change of the corresponding strain between consecutive configurations.
+Pure translation and rotation preserve the surface metric and curvature
+and therefore produce no viscous stress. ``fabric_energy`` reports stored
+energy alone.
+
+A custom law supplies scalar energy **per unit rest area**. Use
+``s.energy(m)`` to include the built-in directional coefficients.
+This example adds strain stiffening along the warp.
 
 .. code-block:: python
 
    def density(s, m):
        warp2 = s.warp * s.warp
-       stretch = m.warp * (warp2 + 4 * warp2 * warp2) + m.weft * s.weft * s.weft
-       bend = m.bending * (s.kuu * s.kuu + 2 * s.kuv * s.kuv + 2 * s.kvv * s.kvv)
-       return .5 * (stretch + m.shear * s.shear * s.shear + bend)
+       return s.energy(m) + 2*m.warp*warp2*warp2
 
    model.set_fabric_energy(cloth, density)
-   world = model.compile(device)
+   world = model.compile(device, physics.AVBD(fabric_linear_iterations=4))
 
 The callback runs once to build the graph. Use pointwise float32 tensor
 operations on its arguments and numerical constants. The solver supplies
-the area and damping terms. The default ``FabricTangent.GAUSS_NEWTON``
-linearises the strain and curvature for each control update.
-``FabricTangent.EXACT`` also differentiates the geometric terms. The block
-solve shifts indefinite tangents to keep the update positive definite.
+the area and damping terms. For a nonlinear law, each damping term uses
+the stress increment from changing that strain group while holding the
+other group at its previous value.
+
+The default ``FabricTangent.GAUSS_NEWTON`` linearises strain and curvature
+at each nonlinear iteration. ``FabricTangent.EXACT`` includes geometric
+stiffness. The solver applies the full tangent to search directions
+without assembling a dense matrix. It uses the 3 × 3 diagonal blocks
+as a preconditioner for conjugate gradients (PCG). A shift regularises
+indefinite preconditioner blocks. Non-positive curvature truncates PCG,
+using the preconditioned residual if encountered on the first direction.
+
+``AVBD.iterations`` controls the nonlinear sweeps. Each uses up to
+``fabric_linear_iterations`` PCG steps (default four). Increasing the
+inner count can help with stiff or finely subdivided panels. It also
+increases the cost of every sweep.
 
 ``world.set_fabric_material(cloth, material)`` updates the moduli and
 damping for every instance, including after a reset. Supply one
@@ -215,21 +250,39 @@ the declared law with the model's original coefficients and a float32
 exposes the quadrature data. Run ``python inverse_fabric.py`` with NumPy
 to recover warp stiffness from a strip tensile test.
 
-For a custom coupled solve, call ``model.fabric_blocks(cloth, x, previous, dt)``
-at the current iterate. Both inputs are panel-local float32 arrays of shape
-``(controls, 3)``. Keep ``previous`` fixed at the start of the substep.
-The returned ``VertexBlock`` contains the negative gradient and symmetric
-diagonal Hessian blocks of the panel law, including strain damping and
-the factor ``dt**2``. The declared tangent controls the Hessian approximation.
-Supply inertia, pins and contacts separately. ``model.fabric_masses(cloth)``
-returns the lumped rest masses in kg before pinning. The matching C++ calls
-are ``Model::fabricBlocks`` and ``Model::fabricMasses``.
+For a custom solve use ``model.fabric_solve(x, previous, dt, external)``.
+It returns a **displacement** for all the spline panels. Keep
+``previous`` fixed throughout a substep. Supply inertia and any pin
+or contact terms in ``external`` as a ``VertexBlock`` in physical units,
+including the time step squared on force and stiffness terms. The
+optional ``mapping`` lists a shared row for every control in panel order.
+Sum both panels' contributions to mass at a stitched control.
+
+.. code-block:: python
+
+   # One panel. Each position or target expression has shape (controls, 3).
+   import numpy as np
+   from hotfish import tensor
+
+   mass = tensor.constant(np.asarray(model.fabric_masses(cloth), np.float32))[:, None, None]
+   inertia = physics.inertia_block(x, target)
+   external = physics.VertexBlock.unpack(inertia.packed()*mass)
+   dx = model.fabric_solve(x, previous, dt, external, linear_iterations=4)
+
+For a panel-local diagnostic, ``model.fabric_blocks(cloth, x, previous, dt)``
+gives the negative gradient and the diagonal blocks alone.
+``model.fabric_tangent_product(cloth, x, previous, direction, dt)``
+includes the off-diagonal contributions. Both include damping and the
+factor ``dt**2``. Inputs are float32 arrays of shape ``(controls, 3)``.
+The corresponding C++ methods are ``Model::fabricSolve``,
+``Model::fabricMasses``, ``Model::fabricBlocks`` and
+``Model::fabricTangentProduct``.
 
 Differentiable trajectories
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 For a model containing only spline panels, ``fabric_step`` builds a
-functional substep from the same material, block solve and constraint
+functional substep from the same material, PCG and constraint
 equations. It supports weighted pins, point constraints and seams.
 Positions and velocities have shape ``(controls, batch, 3)``. Choose the
 same timestep per substep and iteration count as the world for comparisons.
@@ -247,9 +300,15 @@ same timestep per substep and iteration count as the world for comparisons.
    rollout = tensor.compile_rollout(device, state, acceleration, next_state,
                                     parameters=[coefficients], checkpoint_interval=4)
 
-Material columns are warp, weft, shear, bending, damping and coupling.
-The field can be uniform ``(6,)``, spatial ``(points, 6)`` or batched
-``(points, batch, 6)``. Points are concatenated in panel declaration order.
+Pass ``linear_iterations`` to match the world's inner iteration count.
+Material fields can be uniform ``(C,)``, spatial ``(points, C)`` or batched
+``(points, batch, C)``. Points are concatenated in panel declaration order.
+The original six columns are warp, weft, shear, bending, damping and
+coupling. Six-column fields imply symmetric compression, isotropic bending
+and zero bending damping. Use ``woven.coefficients()`` for all twelve columns.
+The additional columns are bending damping, warp bending, weft bending,
+twist, warp compression and weft compression, in that order.
+
 Optional ``weights`` and ``targets`` use shapes ``(rows,)`` and ``(rows, 3)``
 in constraint declaration order, shared across instances. Gradients for
 pin strength apply between the released and fixed endpoints.
@@ -1527,8 +1586,10 @@ mass. Together they weigh 0.432 kg at 320 g/m².
 The illustrative woven fabric uses warp and weft stiffnesses of 600 and
 850 N/m. At 2% Green strain the corresponding second Piola resultants
 are 12 and 17 N/m. A shear of 0.1 gives 10.5 N/m. Unit-square strip
-tests check these loads against the integrated forces. Bending rigidity
-is 0.00045 N m and the membrane damping time is 5 ms. These values
+tests check these loads against the integrated forces. The compression
+moduli are half the tensile moduli. The warp, weft and twist rigidities
+are 0.00035, 0.00060 and 0.00040 N m respectively. The membrane and
+bending damping times are 5 and 3 ms. These values
 describe a synthetic material. For a particular textile, fit the
 coefficients to measured strip, shear and bending tests.
 
@@ -1562,11 +1623,11 @@ handles cloth self-contact, strand self-contact and contact between them.
 The cloth rows of `index.blocks` contain forces and local stiffness blocks
 scaled by the squared time step. The transpose of the spline basis returns
 sample forces to the controls. The same weights distribute stiffness by
-summing the rows of the coupled matrix into diagonal blocks. Add the
-two panels' elastic blocks, spring blocks and contact blocks at each
-shared control. Sum both panels' mass contributions there as well.
-Normalize each block by that control's mass before combining it with
-the inertia block. The rod solver consumes its rows in ``position_sweep``.
+summing the contact matrix rows into diagonal blocks. Combine these with
+the spring and inertia blocks at each shared control. The call to
+``fabric_solve`` then includes inter-control shell stiffness across both
+panels. Contact and spring terms remain local approximations. The rod
+solver consumes its rows in ``position_sweep``.
 
 Each 1/360 s substep starts with inertial transport. Gravity enters the
 force balance. Linear air resistance of 0.8 N s/m³ acts per unit area.
@@ -1585,7 +1646,10 @@ triple by its smallest safe fraction, preserving tangent continuity.
 `SurfaceProjection` queries the moving character at the cloth triangles
 and rope segments. Transfer the cloth displacement and velocity change
 back with the transpose basis, weighting by the rest area at each sample
-and dividing by the accumulated area at each control. Transferring just
+and dividing by the accumulated area at each control. Resample the
+resulting displacement and transfer the remaining correction along
+the contact normal once more. This helps isolated contacts near free
+edges, where most of the support can be out of contact. Transferring just
 these changes preserves folds in regions without contact. The character
 follows the prescribed animation and receives no reaction.
 
@@ -1631,52 +1695,54 @@ The last three cases used a 40 by 56 collision grid.
    * - Default
      - 806
      - 1,756
-     - 62.8
-     - 619
-     - 2.68
-     - 156.4 vs contact
+     - 99.2
+     - 623
+     - 3.33
+     - 135.6 vs contact
    * - Repeat
      - 806
      - 1,756
-     - 58.6
-     - 589
-     - 2.80
-     - 45.0 vs default
+     - 101.5
+     - 598
+     - 1.35
+     - 32.6 vs default
    * - Render
      - 806
      - 1,756
-     - 61.6
-     - 628
-     - 2.22
-     - 31.5 vs default
+     - 89.6
+     - 612
+     - 1.65
+     - 33.3 vs default
    * - Contact
      - 806
      - 4,656
-     - 91.3
-     - 619
-     - 0.66
-     - 59.4 vs fine
+     - 89.9
+     - 599
+     - 0.84
+     - 78.4 vs fine
    * - Medium
      - 2,928
      - 4,656
-     - 92.8
-     - 627
-     - 0.92
-     - 38.0 vs fine
+     - 136.8
+     - 635
+     - 1.79
+     - 52.2 vs fine
    * - Fine
      - 6,370
      - 4,656
-     - 101.2
-     - 644
-     - 2.79
+     - 170.1
+     - 658
+     - 3.67
      - Reference
 
 At frame 90 all cases had zero sampled body penetration, zero measured
 seam gap and a tangent mismatch below 0.001 degrees. Mass stayed at
 0.4315 kg. The collision grid still affects drape substantially. With
 the denser contact grid, refinement reduced the difference from the
-finest run, but the remaining difference was comparable to the
-identical-settings repeat. These results do not establish convergence.
+finest run from 78.4 to 52.2 mm. Repeating the default case alone gave
+32.6 mm RMS variation. These results do not establish convergence.
+The timings are from individual runs on a shared machine. Small timing
+differences between cases can reflect other work on the host.
 
 Parallel reductions can round differently between runs and small
 differences can accumulate through frictional contact. For a direct

@@ -137,10 +137,12 @@ void bindPhysics(py::module_& root) {
                "St. Venant–Kirchhoff energy density from packed Green strain.",
                "strain"_a, "young_modulus"_a, "poisson_ratio"_a, "plane_stress"_a = false);
     py::class_<AVBD>(module, "AVBD", "Augmented vertex block descent solver settings.")
-        .def(py::init<uint32_t, uint32_t, bool, bool, bool, float, bool, bool>(), "iterations"_a = AVBD{}.iterations, py::kw_only(),
-             "contact_capacity"_a = AVBD{}.contactCapacity, "broad_phase"_a = AVBD{}.broadPhase,
-             "continuous"_a = false, "warm_start"_a = false, "soft_contact_distance"_a = 0.f,
-             "self_contact"_a = false, "multi_workgroup"_a = false)
+        .def(py::init<uint32_t, uint32_t, bool, bool, bool, float, bool, bool, uint32_t>(),
+             "iterations"_a = AVBD{}.iterations, py::kw_only(), "contact_capacity"_a = AVBD{}.contactCapacity,
+             "broad_phase"_a = AVBD{}.broadPhase, "continuous"_a = false, "warm_start"_a = false,
+             "soft_contact_distance"_a = 0.f, "self_contact"_a = false, "multi_workgroup"_a = false,
+             "fabric_linear_iterations"_a = AVBD{}.fabricLinearIterations)
+        .def_readonly("fabric_linear_iterations", &AVBD::fabricLinearIterations)
         .def_readonly("soft_contact_distance", &AVBD::softContactDistance)
         .def_readonly("self_contact", &AVBD::selfContact)
         .def_readonly("multi_workgroup", &AVBD::multiWorkgroup)
@@ -359,18 +361,20 @@ void bindPhysics(py::module_& root) {
             [states](const Model& model, const std::vector<tensor::Expr>& fields, float dt, uint32_t iterations,
                      std::optional<tensor::Expr> material, std::optional<tensor::Expr> weights,
                      std::optional<tensor::Expr> targets, std::optional<tensor::Expr> acceleration,
-                     std::optional<tensor::Expr> correction, std::optional<tensor::Expr> impulse) {
+                     std::optional<tensor::Expr> correction, std::optional<tensor::Expr> impulse,
+                     uint32_t linearIterations) {
                 if (fields.size() != 2) throw py::value_error("expected a deformable state");
                 StateExpressions next;
-                next.deformable = model.fabricStep({fields[0], fields[1]}, dt, iterations,
-                                                   {material, weights, targets, acceleration, correction, impulse});
+                next.deformable =
+                    model.fabricStep({fields[0], fields[1]}, dt, iterations,
+                                     {material, weights, targets, acceleration, correction, impulse, linearIterations});
                 return states.pack(next);
             },
             "Build a differentiable spline substep. Material columns are warp, weft, shear, bending, damping, "
-            "coupling.",
+            "coupling, optionally followed by bending damping, warp/weft bending, twist and warp/weft compression.",
             "state"_a, "dt"_a, py::kw_only(), "iterations"_a = 1, "material"_a = py::none(), "weights"_a = py::none(),
             "targets"_a = py::none(), "acceleration"_a = py::none(), "position_correction"_a = py::none(),
-            "velocity_impulse"_a = py::none())
+            "velocity_impulse"_a = py::none(), "linear_iterations"_a = FabricInputs{}.linearIterations)
         .def("step_state", [states](const Model& model, const std::vector<tensor::Expr>& fields,
                                    const std::optional<tensor::Expr>& actions, float dt, RigidContactSettings contact,
                                    const std::optional<tensor::Expr>& friction, const std::optional<tensor::Expr>& elasticity,

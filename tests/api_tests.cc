@@ -65,7 +65,14 @@ void elements(Device& device) {
 
     Model model;
     auto panel = geom::BSplineSurface::rectangle(1, 1, {1, 1}, {2, 2});
-    auto body = model.addShell(panel);
+    FabricMaterial woven;
+    woven.weftBendingStiffness = .003f;
+    woven.warpCompressionStiffness = 400;
+    auto coefficients = woven.coefficients();
+    check(coefficients[7] == woven.bendingStiffness && coefficients[8] == .003f && coefficients[10] == 400 &&
+              coefficients[11] == woven.weftStiffness,
+          "directional fabric fallback");
+    auto body = model.addShell(panel, woven);
     model.setFabricEnergy(
         body, [](const FabricStrain& s, const FabricCoefficients& m) { return .5f * m.warp * s.warp * s.warp; });
     model.pinEdge(body, PanelEdge::uMin);

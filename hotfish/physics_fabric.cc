@@ -17,6 +17,13 @@ extern unsigned spline_sample_comp_spv_size;
 }
 
 namespace hotfish::physics {
+std::array<float, 12> FabricMaterial::coefficients() const {
+    return {warpStiffness, weftStiffness, shearStiffness, bendingStiffness, damping, coupling, bendingDamping,
+            warpBendingStiffness.value_or(bendingStiffness), weftBendingStiffness.value_or(bendingStiffness),
+            twistStiffness.value_or(bendingStiffness), warpCompressionStiffness.value_or(warpStiffness),
+            weftCompressionStiffness.value_or(weftStiffness)};
+}
+
 namespace {
 using namespace detail;
 using Flag = BufferUsageFlag;
@@ -39,11 +46,18 @@ BufferRegion store(ResourceGroup& group, const std::vector<T>& data, bool shared
 }
 
 void validateMaterial(const FabricMaterial& m) {
-    for (auto x : {m.areaDensity, m.warpStiffness, m.weftStiffness, m.shearStiffness, m.bendingStiffness, m.damping})
-        if (!(x >= 0 && std::isfinite(x))) throw std::invalid_argument("invalid fabric coefficient");
-    if (m.areaDensity == 0 || !std::isfinite(m.grainAngle) || !std::isfinite(m.coupling) ||
-        m.coupling * m.coupling > m.warpStiffness * m.weftStiffness)
+    const auto c = m.coefficients();
+    for (size_t i = 0; i < c.size(); ++i)
+        if (!std::isfinite(c[i]) || (i != 5 && c[i] < 0)) throw std::invalid_argument("invalid fabric coefficient");
+    if (!(m.areaDensity > 0 && std::isfinite(m.areaDensity)) || !std::isfinite(m.grainAngle) ||
+        double(m.coupling) * m.coupling > double(std::min(c[0], c[10])) * std::min(c[1], c[11]))
         throw std::invalid_argument("invalid density, grain angle or membrane coupling");
+}
+
+void appendMaterial(Words& field, const FabricMaterial& m) {
+    auto c = m.coefficients();
+    for (size_t i = 0; i < c.size(); i += 4)
+        field.push_back({bits(c[i]), bits(c[i+1]), bits(c[i+2]), bits(c[i+3])});
 }
 
 // Four Gauss points integrate products of cubic basis functions on each span.
@@ -160,23 +174,15 @@ detail::FabricPass::FabricPass(ResourceGroup& group, const FabricModel& fabric, 
     : realCount(size32(topology.vertices.size())) {
     Words samples, data(2), field;
     std::vector<Words> incident(realCount), transfer(realCount);
-    std::array<Words, 16> colors;
     for (const auto& [id, p] : fabric.panels) {
         const auto& m = p.fabric;
-        const auto& cp = p.surface.controlPoints();
-        const auto nu = p.surface.shape()[0];
-        const auto [du, dv] = p.surface.degree();
-        for (Index i = 0; i < cp.size(); ++i)
-            colors[(i % nu) % (du + 1) + (du + 1) * ((i / nu) % (dv + 1))].push_back({p.first + i});
         auto law = size32(fields.size());
-        fields.emplace(id, Field{{size32(field.size() / 2), size32(p.quadrature.size())}, m});
+        fields.emplace(id, Field{{size32(field.size() / 3), size32(p.quadrature.size())}, m});
         for (const auto& q : p.quadrature) {
             const Index at = size32(data.size());
             data.push_back({bits(q.area), bits(q.curvature[0]), bits(q.curvature[1]), bits(q.curvature[2])});
             data.push_back({size32(field.size()), law, size32(q.basis.size())});
-            field.push_back(
-                {bits(m.warpStiffness), bits(m.weftStiffness), bits(m.shearStiffness), bits(m.bendingStiffness)});
-            field.push_back({bits(m.damping), bits(m.coupling)});
+            appendMaterial(field, m);
             for (auto w : q.basis) {
                 auto i = p.first + w.index;
                 incident[i].push_back({at, size32(data.size())});
@@ -236,13 +242,6 @@ detail::FabricPass::FabricPass(ResourceGroup& group, const FabricModel& fabric, 
         controls.push_back(
             {append(incident[i]), size32(incident[i].size()), append(transfer[i]), size32(transfer[i].size())});
     Index controlsAt = append(controls);
-    Words buckets;
-    for (auto& rows : colors)
-        if (!rows.empty()) {
-            buckets.push_back({append(rows), size32(rows.size())});
-            colorSizes.push_back(size32(rows.size()));
-        }
-    Index colorsAt = append(buckets);
     std::vector<Vec3> target;
     std::vector<float> weight;
     Words rows;
@@ -259,16 +258,19 @@ detail::FabricPass::FabricPass(ResourceGroup& group, const FabricModel& fabric, 
     rowCount = size32(weight.size());
     Index rowsAt = append(rows);
     data[0] = {realCount, samplesAt, size32(samples.size()), controlsAt};
-    data[1] = {colorsAt, size32(buckets.size()), rowsAt, rowCount};
+    data[1] = {0, 0, rowsAt, rowCount};
     this->data = store(group, data);
     targets = store(group, target, true);
     weights = store(group, weight, true);
-    size_t bytes = std::max<size_t>(1, size32(size_t(batch) * rowCount)) * sizeof(Word);
+    // The constraint pass resets multipliers after each elastic solve, so
+    // its allocation can also hold six PCG scratch rows per control.
+    size_t scratch = fabric.panels.empty() ? 0 : 6ull * realCount;
+    size_t bytes = std::max<size_t>(1, size32(batch * std::max<size_t>(rowCount, scratch))) * sizeof(Word);
     multipliers = {group.allocateBuffer(bytes, Flag::Storage | Flag::Writable), 0, bytes};
     coefficients = store(group, field, true);
     auto shader = Shader::compile(elementShader(fabric, false), ShaderType::compute);
     pipeline = group.addComputePipeline(shader, 11, 32);
-    if (!colorSizes.empty()) {
+    if (!fabric.panels.empty()) {
         auto blocks = Shader::compile(elementShader(fabric, true), ShaderType::compute);
         elastic = group.addComputePipeline(blocks, 11, 32);
     }
@@ -284,11 +286,9 @@ void detail::FabricPass::update(uint32_t body, std::span<const FabricMaterial> f
         validateMaterial(m);
         if (rest.areaDensity != m.areaDensity || rest.grainAngle != m.grainAngle)
             throw std::invalid_argument("density and grain angle require rebuilding the rest geometry");
-        words.push_back(
-            {bits(m.warpStiffness), bits(m.weftStiffness), bits(m.shearStiffness), bits(m.bendingStiffness)});
-        words.push_back({bits(m.damping), bits(m.coupling)});
+        appendMaterial(words, m);
     }
-    coefficients.buffer->setData(2 * sizeof(Word) * range.first, words.begin(), words.end());
+    coefficients.buffer->setData(3 * sizeof(Word) * range.first, words.begin(), words.end());
 }
 
 struct SampledSurface::Impl {

@@ -143,11 +143,21 @@ struct FabricMaterial {
     float areaDensity = .2f, warpStiffness = 1200, weftStiffness = 800, shearStiffness = 150;
     float bendingStiffness = .002f, damping = .002f, grainAngle = 0;
     float coupling = 0;  ///< Cross modulus for isotropic plane stress.
+    float bendingDamping = 0;  ///< Curvature relaxation time in seconds.
+    /// Unspecified directional rigidities inherit bendingStiffness.
+    std::optional<float> warpBendingStiffness, weftBendingStiffness, twistStiffness;
+    /// Unspecified compressive moduli inherit the corresponding tensile modulus.
+    std::optional<float> warpCompressionStiffness, weftCompressionStiffness;
+    /// Resolved coefficients in the order accepted by fabricStep.
+    HOTFISH_PUBLIC std::array<float, 12> coefficients() const;
 };
+
+struct FabricCoefficients;
 
 /// Per-quadrature-point symbolic area, strain and curvature changes for custom energies.
 struct FabricStrain {
     tensor::Expr area, warp, weft, shear, kuu, kuv, kvv;
+    HOTFISH_PUBLIC tensor::Expr energy(const FabricCoefficients& material) const;
     HOTFISH_PUBLIC tensor::Expr energy(const tensor::Expr& warpStiffness, const tensor::Expr& weftStiffness,
                                        const tensor::Expr& shearStiffness, const tensor::Expr& bendingStiffness,
                                        const tensor::Expr& coupling) const;
@@ -156,6 +166,8 @@ struct FabricStrain {
 /// Material coefficients in the same order as the columns of a fabric field.
 struct FabricCoefficients {
     tensor::Expr warp, weft, shear, bending, damping, coupling;
+    tensor::Expr bendingDamping = 0, warpBending = bending, weftBending = bending, twist = bending;
+    tensor::Expr warpCompression = warp, weftCompression = weft;
 };
 /// Return energy per unit rest area. The callback builds a scalar tensor graph once.
 using FabricLaw = std::function<tensor::Expr(const FabricStrain&, const FabricCoefficients&)>;
@@ -233,6 +245,7 @@ struct AVBD {
     float softContactDistance = 0; ///< Positive separation enables deformable pair contact (metres).
     bool selfContact = false; ///< Include nonincident features of the same body.
     bool multiWorkgroup = false; ///< Dispatch vertex colors across workgroups for a single world.
+    uint32_t fabricLinearIterations = 4; ///< Preconditioned conjugate gradient steps per shell sweep.
 };
 
 /// Stable index into a model's rigid bodies.
@@ -296,10 +309,11 @@ struct StateExpressions {
 };
 
 /// Functional spline step inputs. Control fields have shape (controls, batch, 3).
-/// Materials are (6,), (points, 6) or (points, batch, 6) in FabricCoefficients order.
+/// Materials have 12 columns in FabricCoefficients order, or the original first six.
 /// Constraint weights and targets are (rows,) and (rows, 3) in declaration order.
 struct FabricInputs {
     std::optional<tensor::Expr> material, weights, targets, acceleration, positionCorrection, velocityImpulse;
+    uint32_t linearIterations = 4;
 };
 
 /// Forces on particles and the opposite world-space force and torque about each rigid centre of mass.
@@ -419,10 +433,18 @@ public:
                                                            uint32_t iterations = 1, FabricInputs inputs = {}) const;
     /// Lumped control masses in panel order, in kg, before pin constraints.
     HOTFISH_PUBLIC std::vector<float> fabricMasses(DeformableBody body) const;
-    /// Panel-local elastic and damping blocks scaled by dt squared. Both positions
-    /// are (controls, 3). Add inertia, constraints and contact before solving.
+    /// Panel-local force and diagonal tangent blocks scaled by dt squared.
+    /// Both positions are (controls, 3). Use fabricSolve for inter-control coupling.
     HOTFISH_PUBLIC VertexBlock fabricBlocks(DeformableBody body, tensor::Expr positions, tensor::Expr previous,
                                             float dt) const;
+    /// Apply the full panel tangent (including inter-control blocks) scaled by dt squared.
+    HOTFISH_PUBLIC tensor::Expr fabricTangentProduct(DeformableBody body, tensor::Expr positions, tensor::Expr previous,
+                                                    tensor::Expr direction, float dt) const;
+    /// Coupled Newton displacement for all spline panels. Supply physical inertia and contact blocks.
+    /// Optional mapping gathers panel controls from shared rows of positions and previous.
+    HOTFISH_PUBLIC tensor::Expr fabricSolve(tensor::Expr positions, tensor::Expr previous, float dt,
+                                           const VertexBlock& external, std::span<const uint32_t> mapping = {},
+                                           uint32_t linearIterations = 4) const;
     HOTFISH_PUBLIC uint32_t fabricPointCount(DeformableBody body) const;
     HOTFISH_PUBLIC FabricStrain fabricStrain(DeformableBody body, const tensor::Expr& positions) const;
     HOTFISH_PUBLIC tensor::Expr fabricEnergy(DeformableBody body, const tensor::Expr& positions) const;

@@ -53,12 +53,24 @@ void bindFabric(py::module_& module, py::class_<Model>& model, py::class_<World>
     using namespace py::literals;
     using F = FabricMaterial;
     py::class_<F>(module, "FabricMaterial",
-                  "Orthotropic membrane moduli in N/m, bending rigidity in N m and density in kg/m².")
-        .def(py::init<float, float, float, float, float, float, float, float>(), py::kw_only(),
-             "area_density"_a = F{}.areaDensity, "warp_stiffness"_a = F{}.warpStiffness,
+                  "Warp and weft moduli in N/m, bending and twist rigidities in N m, density in kg/m² and "
+                  "damping times in seconds. Omitted compression moduli inherit tension. Omitted directional "
+                  "rigidities inherit bending_stiffness.")
+        .def(py::init<float, float, float, float, float, float, float, float, float, std::optional<float>,
+                      std::optional<float>, std::optional<float>, std::optional<float>, std::optional<float>>(),
+             py::kw_only(), "area_density"_a = F{}.areaDensity, "warp_stiffness"_a = F{}.warpStiffness,
              "weft_stiffness"_a = F{}.weftStiffness, "shear_stiffness"_a = F{}.shearStiffness,
              "bending_stiffness"_a = F{}.bendingStiffness, "damping"_a = F{}.damping, "grain_angle"_a = 0.f,
-             "coupling"_a = 0.f)
+             "coupling"_a = 0.f, "bending_damping"_a = 0.f, "warp_bending_stiffness"_a = py::none(),
+             "weft_bending_stiffness"_a = py::none(), "twist_stiffness"_a = py::none(),
+             "warp_compression_stiffness"_a = py::none(), "weft_compression_stiffness"_a = py::none())
+        .def("coefficients", &F::coefficients, "Resolved twelve-column material field for fabric_step.")
+        .def_readonly("bending_damping", &F::bendingDamping)
+        .def_readonly("warp_bending_stiffness", &F::warpBendingStiffness)
+        .def_readonly("weft_bending_stiffness", &F::weftBendingStiffness)
+        .def_readonly("twist_stiffness", &F::twistStiffness)
+        .def_readonly("warp_compression_stiffness", &F::warpCompressionStiffness)
+        .def_readonly("weft_compression_stiffness", &F::weftCompressionStiffness)
         .def_readonly("area_density", &F::areaDensity)
         .def_readonly("warp_stiffness", &F::warpStiffness)
         .def_readonly("weft_stiffness", &F::weftStiffness)
@@ -74,7 +86,13 @@ void bindFabric(py::module_& module, py::class_<Model>& model, py::class_<World>
         .def_readonly("shear", &C::shear)
         .def_readonly("bending", &C::bending)
         .def_readonly("damping", &C::damping)
-        .def_readonly("coupling", &C::coupling);
+        .def_readonly("coupling", &C::coupling)
+        .def_readonly("bending_damping", &C::bendingDamping)
+        .def_readonly("warp_bending", &C::warpBending)
+        .def_readonly("weft_bending", &C::weftBending)
+        .def_readonly("twist", &C::twist)
+        .def_readonly("warp_compression", &C::warpCompression)
+        .def_readonly("weft_compression", &C::weftCompression);
     py::enum_<FabricTangent>(module, "FabricTangent")
         .value("GAUSS_NEWTON", FabricTangent::GaussNewton)
         .value("EXACT", FabricTangent::Exact);
@@ -87,6 +105,7 @@ void bindFabric(py::module_& module, py::class_<Model>& model, py::class_<World>
         .def_readonly("kuu", &S::kuu)
         .def_readonly("kuv", &S::kuv)
         .def_readonly("kvv", &S::kvv)
+        .def("energy", py::overload_cast<const C&>(&S::energy, py::const_), "material"_a)
         .def(
             "energy",
             [](const S& s, Coefficient u, Coefficient v, Coefficient shear, Coefficient bend, Coefficient coupling) {
@@ -112,7 +131,16 @@ void bindFabric(py::module_& module, py::class_<Model>& model, py::class_<World>
              "tangent"_a = FabricTangent::GaussNewton)
         .def("fabric_masses", &Model::fabricMasses, "body"_a, "Lumped panel control masses in kg before pinning.")
         .def("fabric_blocks", &Model::fabricBlocks, "body"_a, "positions"_a, "previous"_a, "dt"_a,
-             "Elastic and damping blocks scaled by dt squared for panel-local (controls, 3) positions.")
+             "Force and diagonal tangent blocks scaled by dt squared. Use fabric_solve for inter-control coupling.")
+        .def("fabric_tangent_product", &Model::fabricTangentProduct, "body"_a, "positions"_a, "previous"_a,
+             "direction"_a, "dt"_a, "Apply the full panel stiffness and damping tangent scaled by dt squared.")
+        .def(
+            "fabric_solve",
+            [](const Model& m, tensor::Expr x, tensor::Expr old, float dt, const VertexBlock& ext,
+               const std::vector<uint32_t>& ids,
+               uint32_t iterations) { return m.fabricSolve(x, old, dt, ext, ids, iterations); },
+            "Return the coupled Newton displacement given inertia and contact blocks.", "positions"_a, "previous"_a,
+            "dt"_a, "external"_a, py::kw_only(), "mapping"_a = std::vector<uint32_t>{}, "linear_iterations"_a = 4)
         .def("fabric_point_count", &Model::fabricPointCount, "body"_a)
         .def("fabric_energy", &Model::fabricEnergy, "body"_a, "positions"_a)
         .def(

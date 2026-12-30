@@ -266,6 +266,12 @@ struct Outfit {
         physics::Model model;
         // At 2% Green strain this cloth carries 12 N/m in warp and 17 N/m in weft.
         physics::FabricMaterial material{.32f, 600, 850, 105, .00045f, .005f};
+        material.bendingDamping = .003f;
+        material.warpBendingStiffness = .00035f;
+        material.weftBendingStiffness = .00060f;
+        material.twistStiffness = .00040f;
+        material.warpCompressionStiffness = 300;
+        material.weftCompressionStiffness = 425;
         uint32_t k = p.seed.size(), w = p.panels.front().shape()[0], half = p.mapping.size() / 2;
         std::vector<float> springs, masses(k), factors;
         std::vector<uint32_t> pinIds, seamIds, groups(k);
@@ -363,19 +369,16 @@ struct Outfit {
         step.stage(index.contacts(positions, dt));
         auto current = step.input(index.state), contact = step.input(index.blocks);
         auto position = step.input(accepted);
-        auto iterate = reshape(position[panelIds], {2, half, 3});
-        auto x0 = reshape(step.input(controlX)[panelIds], {2, half, 3});
-        auto elastic = [&](int side) {
-            return model.fabricBlocks(bodies[side], select(iterate, 0, side), select(x0, 0, side), dt).packed();
-        };
-        auto blocks = scatter_sum(panelIds, concat(std::array{elastic(0), elastic(1)}), k);
+        // Assemble external blocks on shared rows. The shell tangent couples
+        // all overlapping basis functions, including across the shared seam.
         auto pins = constant({2 * w}, pinIds);
         auto tension = physics::inertiaBlock(position[pins], step.input(pinTargets)).packed();
-        blocks = blocks + scatter_sum(pins, tension * constant({2 * w, 1, 1}, springs), k);
+        auto blocks = scatter_sum(pins, tension * constant({2 * w, 1, 1}, springs), k);
         blocks = blocks + transpose(contact[clothIds]);
         auto inertia = physics::inertiaBlock(position, step.input(target), drag);
-        auto block = physics::VertexBlock::unpack(materialize(blocks / constant({k, 1, 1}, masses)));
-        auto response = position + .35f * (inertia + block).solve();
+        blocks = blocks + inertia.packed() * constant({k, 1, 1}, masses);
+        auto external = physics::VertexBlock::unpack(materialize(blocks));
+        auto response = position + .35f * model.fabricSolve(position, step.input(controlX), dt, external, p.mapping);
         step.output(current[ropeIds], rope.positions);
         step.output(contact[ropeIds], rope.blocks);
         step.stage(rope.positionSweep);
@@ -394,7 +397,13 @@ struct Outfit {
         auto surfaceVelocity = (before - end.input(positions)) / dt;
         auto impulse = end.input(velocity) - surfaceVelocity;
         auto q = end.input(accepted), oldQ = end.snapshot(q);
-        auto change = end.snapshot(correction((body - before)[clothIds]));
+        // Resample the correction and transfer the unmet normal displacement
+        // so that the area average does not dilute isolated edge contacts.
+        auto required = end.snapshot((body - before)[clothIds]);
+        auto change = end.snapshot(correction(required));
+        auto ratio = sum(sample(change) * required, 1) / maximum(sum(required * required, 1), 1e-20f);
+        auto unmet = required * unsqueeze(maximum(0.f, 1.f - ratio), 1);
+        change = end.snapshot(change + correction(unmet));
         move(end, oldQ + change, body[ropeIds]);
         auto reached = [](Expr actual, Expr requested) {
             auto error = norm(actual - requested, 1);
