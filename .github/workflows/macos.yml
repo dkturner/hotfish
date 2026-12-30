@@ -4,17 +4,25 @@
 name: macOS wheels with MoltenVK
 
 on:
-  workflow_call:
-    inputs:
-      version:
-        required: true
-        type: string
+  push:
+    tags: ['v*']
+  release:
+    types: [published]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  release:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && !github.event.deleted) ||
+      (github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v'))
+    uses: ./.github/workflows/release-version.yml
+
   macos-vulkan:
+    needs: release
     name: macOS arm64 / CPython ${{ matrix.python }}
     runs-on: macos-26
     timeout-minutes: 45
@@ -24,7 +32,7 @@ jobs:
         python: ['3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
     env:
       ARCHFLAGS: -arch arm64
-      HOTFISH_RELEASE_VERSION: ${{ inputs.version }}
+      HOTFISH_RELEASE_VERSION: ${{ needs.release.outputs.version }}
       CMAKE_BUILD_PARALLEL_LEVEL: 2
       MACOSX_DEPLOYMENT_TARGET: '26.0'
       PYTHONDONTWRITEBYTECODE: 1

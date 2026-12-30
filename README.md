@@ -18,7 +18,7 @@ Install Hotfish in your Python environment:
 python -m pip install hotfish
 ```
 
-If pip has no matching distribution, install a matching Hotfish wheel from the GitHub Actions artifacts with `python -m pip install` followed by the wheel file. The distribution workflow builds wheels for CPython 3.10 through 3.15 on manylinux x86-64, Windows x64, and macOS 26 or newer on Apple Silicon.
+If pip has no matching distribution, install a matching Hotfish wheel from the GitHub Actions artifacts with `python -m pip install` followed by the wheel file. Independent GitHub Actions workflows build wheels for CPython 3.10 through 3.15 on manylinux x86-64, Windows x64, and macOS 26 or newer on Apple Silicon.
 
 On GNOME Wayland, install the GTK plugin for libdecor to use the desktop theme for window borders and title bars. On Ubuntu, run `sudo apt install libdecor-0-plugin-1-gtk` and relaunch the application. This applies to Python and C++ applications. Fullscreen windows have no frame.
 
@@ -157,7 +157,7 @@ Building the `_hotfish` target stages an importable package in the build directo
 
 Wheels include generated type stubs for the native bindings and a `py.typed` marker. Select the environment where you installed the wheel in your editor for completion and signature help. To generate the same stubs for a local CMake build, install `pybind11-stubgen==3.1.0` and `typing-extensions>=4.6` in the build interpreter before configuring CMake. Building `_hotfish` generates the stubs from the linked extension in `build/python/hotfish/_hotfish/`.
 
-Build a local wheel with `python -m build --wheel`. The distribution workflow builds a Linux C++ SDK archive and uploads individually tested wheel artifacts for every platform and CPython version. It repairs `manylinux_2_39_x86_64` wheels with auditwheel and macOS arm64 wheels with delocate. The macOS wheels include MoltenVK and its driver manifest. The Windows wheels run the headless release checks with Mesa lavapipe. [Distribution workflow](https://github.com/dkturner/hotfish/blob/main/.github/workflows/distribution.yml)
+Build a local wheel with `python -m build --wheel`. Each platform uploads its tested wheels as GitHub Actions artifacts. Linux repairs `manylinux_2_39_x86_64` wheels with auditwheel and also builds the C++ SDK archive. macOS repairs arm64 wheels with delocate and bundles MoltenVK and its driver manifest. Windows runs the headless release checks with Mesa lavapipe. See [Release checks](#release-checks) to launch a build.
 
 On Linux x86-64, run `python build_wheels.py <conda-env>` to build a wheel for a Conda environment and repair it for `manylinux_2_39_x86_64` before saving it to `wheelhouse/`. The script uses `auditwheel` and `patchelf` from `PATH` when available and installs them in a temporary virtual environment otherwise.
 
@@ -267,9 +267,15 @@ The [particle neighbourhood API](doc/python/physics.rst#point-particles-and-neig
 
 ## Release checks
 
-Every push and pull request runs the Linux source tests with software Vulkan and builds the documentation. Both use the same CMake build and Python bindings. The workflow checks the generated docstrings and sample archives, builds the C++ and Python references, and publishes the site after a successful run on `main`. [Linux source tests and documentation](.github/workflows/tests.yml)
+Every branch push and pull request runs the Linux source tests with software Vulkan and builds the documentation. Both use the same CMake build and Python bindings. The workflow checks the generated docstrings and sample archives, builds the C++ and Python references, and publishes the site after a successful run on `main`. [Linux source tests and documentation](.github/workflows/tests.yml)
 
-Pushing a Git tag such as `v1.3.2` or publishing a GitHub Release for a `v*` tag starts the distribution workflow. Pushing the tag and later publishing the release can start two builds. To build a branch manually, open **Actions → Build and test release wheels and SDK → Run workflow** and select the branch. Branch builds use the CMake package version. Tagged builds also verify that the tag matches that version before starting the Linux, macOS, and Windows jobs.
+To build one platform, open its workflow in GitHub Actions, select **Run workflow** and choose a branch. Each platform has its own status, logs and artifacts.
+
+- [Linux wheels and SDK](https://github.com/dkturner/hotfish/actions/workflows/distribution.yml)
+- [macOS wheels with MoltenVK](https://github.com/dkturner/hotfish/actions/workflows/macos.yml)
+- [Windows wheels](https://github.com/dkturner/hotfish/actions/workflows/windows.yml)
+
+Pushing a `v*` tag or publishing a GitHub Release for one starts all three workflows independently. Doing both starts two sets of builds. Each workflow reads the CMake package version and verifies that a release tag matches it before starting its build matrix.
 
 Each platform checks the installed wheel's stub exports against the native modules and runs Pyright on the stubs and a small client using the public API. The Linux workflow also runs headless and windowed tests, including render-to-tensor and the downloaded showcase. It builds a separate C++ consumer against the packaged SDK and checks a Vulkan tensor dispatch, a software ray scene and a recorded physics step.
 

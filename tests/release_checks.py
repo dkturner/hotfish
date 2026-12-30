@@ -1,7 +1,7 @@
 # Copyright (c) 2026 David Turner
 # SPDX-License-Identifier: Apache-2.0
 
-"""Run the release gates used by the distribution workflow."""
+"""Run the release gates used by the platform workflows."""
 
 import argparse
 import ast
