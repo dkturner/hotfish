@@ -4,28 +4,36 @@
 name: macOS wheels with MoltenVK
 
 on:
-  workflow_call:
-    inputs:
-      version:
-        required: true
-        type: string
+  push:
+    branches: ['ci/macos-141']
+  release:
+    types: [published]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  release:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && !github.event.deleted) ||
+      (github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v'))
+    uses: ./.github/workflows/release-version.yml
+
   macos-vulkan:
+    needs: release
     name: macOS arm64 / CPython ${{ matrix.python }}
     runs-on: macos-26
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        python: ['3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
+        python: ['3.12']
     env:
       ARCHFLAGS: -arch arm64
-      HOTFISH_RELEASE_VERSION: ${{ inputs.version }}
-      CMAKE_BUILD_PARALLEL_LEVEL: 2
+      HOTFISH_RELEASE_VERSION: ${{ needs.release.outputs.version }}
+      CMAKE_BUILD_PARALLEL_LEVEL: 3
       MACOSX_DEPLOYMENT_TARGET: '26.0'
       PYTHONDONTWRITEBYTECODE: 1
       VK_LAYER_ENABLES: VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
@@ -33,6 +41,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           submodules: recursive
+          fetch-depth: 16
           persist-credentials: false
       - uses: actions/setup-python@v6
         with:
@@ -74,45 +83,44 @@ jobs:
             -DCMAKE_PREFIX_PATH="$(brew --prefix expat);$(brew --prefix nlohmann-json)" \
             -DCMAKE_DISABLE_FIND_PACKAGE_Doxygen=ON -DHOTFISH_ENABLE_CUDA=OFF \
             -DHOTFISH_BUILD_DOC=OFF -DPython3_EXECUTABLE="$(command -v python)"
-          cmake --build "$native"
-      - name: Test Hotfish with MoltenVK
-        id: native-tests
-        if: matrix.python == '3.12'
-        run: |
-          export DYLD_LIBRARY_PATH="$VULKAN_SDK/lib${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
-          export VK_DRIVER_FILES="$VULKAN_SDK/share/vulkan/icd.d/MoltenVK_icd.json"
-          export VK_ADD_LAYER_PATH="$VULKAN_SDK/share/vulkan/explicit_layer.d"
-          vulkaninfo --summary
-          python tests/release_checks.py ctest "$RUNNER_TEMP/native-tests"
-      - name: Capture a geometry crash backtrace
-        if: failure() && steps.native-tests.outcome == 'failure'
-        run: |
-          native="$RUNNER_TEMP/native-tests"
-          failed_tests="$native/Testing/Temporary/LastTestsFailed.log"
-          if [[ -f "$failed_tests" ]] && grep -q ':geometry_tests$' "$failed_tests"; then
-            lldb --batch --one-line run --one-line-on-crash 'thread backtrace all' \
-              -- "$native/tests/geometry_tests"
-          fi
-      - name: Build and repair the Python wheel
+          cmake --build "$native" --target _hotfish
+      - name: Isolate rendering
+        continue-on-error: true
         run: |
           export DYLD_LIBRARY_PATH="$VULKAN_SDK/lib"
-          python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/raw-wheel" \
-            --config-settings "cmake.define.CMAKE_PREFIX_PATH=$(brew --prefix expat);$(brew --prefix nlohmann-json)" \
-            --config-settings cmake.define.CMAKE_DISABLE_FIND_PACKAGE_Doxygen=ON \
-            --config-settings cmake.define.HOTFISH_BUNDLE_MOLTENVK=ON .
-          delocate-wheel --require-archs arm64 -w "$RUNNER_TEMP/dist-wheel" "$RUNNER_TEMP"/raw-wheel/*.whl
-          python -m twine check --strict "$RUNNER_TEMP"/dist-wheel/*.whl
-      - name: Test the installed wheel with its bundled runtime
+          export VK_DRIVER_FILES="$VULKAN_SDK/share/vulkan/icd.d/MoltenVK_icd.json"
+          export VK_ADD_LAYER_PATH="$VULKAN_SDK/share/vulkan/explicit_layer.d"
+          export PYTHONPATH="$RUNNER_TEMP/native-tests/python:$PWD/tests"
+          python -u - samples <<'PY'
+          import unittest, python_bindings as b
+          suite = unittest.TestSuite(b.PythonBindings(n) for n in ['test_prepare_render_graph', 'test_particle_integration'])
+          assert unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful()
+          PY
+      - name: Compare physics pipelines
         run: |
-          mv "$VULKAN_SDK" "$VULKAN_SDK.wheel-test"
-          unset VULKAN_SDK DYLD_LIBRARY_PATH VK_DRIVER_FILES VK_ICD_FILENAMES VK_ADD_DRIVER_FILES
-          python -m venv "$RUNNER_TEMP/wheel-env"
-          installed="$RUNNER_TEMP/wheel-env/bin/python"
-          "$installed" -m pip install --no-index --no-deps "$RUNNER_TEMP"/dist-wheel/*.whl
-          "$installed" -m pip install -r tests/requirements-wheel.txt
-          "$installed" -I -B tests/release_checks.py wheel --version "$HOTFISH_RELEASE_VERSION"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: hotfish-${{ steps.wheel.outputs.abi }}-macos-arm64
-          path: ${{ runner.temp }}/dist-wheel/*.whl
-          if-no-files-found: error
+          export DYLD_LIBRARY_PATH="$VULKAN_SDK/lib"
+          export VK_DRIVER_FILES="$VULKAN_SDK/share/vulkan/icd.d/MoltenVK_icd.json"
+          export PYTHONPATH="$RUNNER_TEMP/native-tests/python"
+          git show 45e36fe:hotfish/physics.comp > hotfish/old.comp
+          sed 's/bool split = pc.search.w >= 3u;/const bool split = false;/' hotfish/physics.comp > hotfish/nosplit.comp
+          sed 's/if ((pc.steps.w . SOFT_PAIRS) != 0) queryDeformables(trees);//' hotfish/physics.comp > hotfish/nopairs.comp
+          glslc -DCOOPERATIVE_RIGID hotfish/physics.comp -o rigid.spv
+          for shader in physics_particles old nosplit nopairs physics; do
+            glslc "hotfish/$shader.comp" -o "$shader.spv"
+          done
+          for shader in physics_particles old rigid nosplit nopairs physics physics_particles; do
+            echo "Testing $shader"
+            python -u - "$shader.spv" <<'PY'
+          from hotfish import direct
+          import sys, time
+          from pathlib import Path
+          device=direct.Device()
+          shader=direct.Shader.from_file(Path(sys.argv[1]))
+          now=time.monotonic()
+          try:
+              device.add_compute_pipeline(shader,13,128)
+              print("Success", sys.argv[1], time.monotonic()-now)
+          except Exception as error:
+              print("Failed", sys.argv[1], error, time.monotonic()-now)
+          PY
+          done

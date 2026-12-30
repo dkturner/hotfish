@@ -5,7 +5,7 @@ name: Linux source tests and documentation
 
 on:
   push:
-    branches: ['**']
+    branches: ['**', '!ci/macos-141']
     tags-ignore: ['v*']
   pull_request:
   workflow_dispatch:

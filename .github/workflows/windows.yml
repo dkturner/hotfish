@@ -4,17 +4,25 @@
 name: Windows wheels
 
 on:
-  workflow_call:
-    inputs:
-      version:
-        required: true
-        type: string
+  push:
+    tags: ['v*']
+  release:
+    types: [published]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  release:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && !github.event.deleted) ||
+      (github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v'))
+    uses: ./.github/workflows/release-version.yml
+
   windows-wheel:
+    needs: release
     name: Windows x64 / CPython ${{ matrix.python }}
     runs-on: windows-2025
     timeout-minutes: 120
@@ -23,7 +31,7 @@ jobs:
       matrix:
         python: ['3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
     env:
-      HOTFISH_RELEASE_VERSION: ${{ inputs.version }}
+      HOTFISH_RELEASE_VERSION: ${{ needs.release.outputs.version }}
       CMAKE_BUILD_PARALLEL_LEVEL: 2
       PYTHONDONTWRITEBYTECODE: 1
       VK_LAYER_ENABLES: VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
