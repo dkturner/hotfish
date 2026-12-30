@@ -354,6 +354,23 @@ void bindPhysics(py::module_& root) {
             return model.particleContacts(unpackState(state), positions, threshold, radius);
         }, "Query particle centres against each rigid collider in model order.",
            "state"_a, "positions"_a, "threshold"_a = 0.f, py::kw_only(), "radius"_a = 0.f)
+        .def(
+            "fabric_step",
+            [states](const Model& model, const std::vector<tensor::Expr>& fields, float dt, uint32_t iterations,
+                     std::optional<tensor::Expr> material, std::optional<tensor::Expr> weights,
+                     std::optional<tensor::Expr> targets, std::optional<tensor::Expr> acceleration,
+                     std::optional<tensor::Expr> correction, std::optional<tensor::Expr> impulse) {
+                if (fields.size() != 2) throw py::value_error("expected a deformable state");
+                StateExpressions next;
+                next.deformable = model.fabricStep({fields[0], fields[1]}, dt, iterations,
+                                                   {material, weights, targets, acceleration, correction, impulse});
+                return states.pack(next);
+            },
+            "Build a differentiable spline substep. Material columns are warp, weft, shear, bending, damping, "
+            "coupling.",
+            "state"_a, "dt"_a, py::kw_only(), "iterations"_a = 1, "material"_a = py::none(), "weights"_a = py::none(),
+            "targets"_a = py::none(), "acceleration"_a = py::none(), "position_correction"_a = py::none(),
+            "velocity_impulse"_a = py::none())
         .def("step_state", [states](const Model& model, const std::vector<tensor::Expr>& fields,
                                    const std::optional<tensor::Expr>& actions, float dt, RigidContactSettings contact,
                                    const std::optional<tensor::Expr>& friction, const std::optional<tensor::Expr>& elasticity,

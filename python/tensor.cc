@@ -621,6 +621,19 @@ void bindTensor(py::module_& root) {
     module.def("vjp", [](const std::vector<Expr>& outputs, const std::vector<Expr>& wrt,
                          const std::vector<Expr>& cotangents) { return vjp(outputs, wrt, cotangents); },
                HF_DOC(hotfish::tensor::vjp), py::arg("outputs"), py::arg("wrt"), py::arg("cotangents"));
+    module.def(
+        "map_elements",
+        [](const std::vector<Expr>& inputs, const std::vector<Expr>& outputs, const std::vector<Expr>& args) {
+            return mapElements(inputs, outputs, args);
+        },
+        py::arg("inputs"), py::arg("outputs"), py::arg("arguments"));
+    module.def(
+        "element_derivatives",
+        [](const Expr& energy, const std::vector<Expr>& variables) {
+            auto d = elementDerivatives(energy, variables);
+            return std::make_pair(std::move(d.gradient), std::move(d.hessian));
+        },
+        "Gradient and packed upper Hessian of a scalar element energy.", py::arg("energy"), py::arg("variables"));
     module.def("grad", &grad, HF_DOC(hotfish::tensor::grad), py::arg("loss"), py::arg("wrt"));
     py::class_<Program> programClass(module, "Program", HF_DOC(hotfish::tensor::Program));
     module.def("compile", [](ResourceGroup& resources, const std::vector<Expr>& inputs,

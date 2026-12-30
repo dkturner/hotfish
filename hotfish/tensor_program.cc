@@ -1276,6 +1276,18 @@ uint32_t axisIndex(uint32_t index, const Layout& input, uint32_t axis, uint32_t 
 
 } // namespace
 
+std::string ElementEmitter::helpers() {
+    return "float hf_pow(float a, float b) {\n"
+           "    if (b == 0.0) return 1.0;\n"
+           "    if (b == 1.0) return a;\n"
+           "    if (b == 2.0) return a * a;\n"
+           "    float m = exp2(b * log2(abs(a)));\n"
+           "    if (a >= 0.0 || isnan(a)) return m;\n"
+           "    if (floor(b) != b) return uintBitsToFloat(0x7fc00000u);\n"
+           "    return mod(b, 2.0) == 1.0 ? -m : m;\n"
+           "}\n";
+}
+
 struct Program::Impl {
     struct Input {
         Kind kind;
@@ -1426,9 +1438,18 @@ struct Program::Impl {
 
         explicit ShaderEmitter(const Impl& program) : program(program) {}
 
+        // Scratch identities are private to the plan. Dense local names let
+        // identical stages for different colors share a compiled pipeline.
+        std::unordered_map<size_t, size_t> scratchNames;
+        size_t bufferName(size_t slot) {
+            auto first = program.inputBuffers + program.outputs.size();
+            if (slot < first) return slot;
+            return first + scratchNames.try_emplace(slot, scratchNames.size()).first->second;
+        }
+
         std::string buffer(size_t slot, DType type, ComputeAccess access) {
             bindings.try_emplace(slot, Stage::Binding{slot, type, access});
-            return "b" + std::to_string(slot) + ".data";
+            return "b" + std::to_string(bufferName(slot)) + ".data";
         }
 
         std::string load(size_t slot, DType type, const std::string& offset) {
@@ -1944,8 +1965,13 @@ struct Program::Impl {
                 line(scope, "}");
                 break;
             }
-            case Kind::scatter:
             case Kind::materialize:
+                if (!step.scratchSlot) {
+                    result = emit(step.a, index, scope);
+                    break;
+                }
+                [[fallthrough]];
+            case Kind::scatter:
                 assign(wrapByte(step.type, load(step.scratchSlot, scratchType(step.type), index)));
                 break;
             }
@@ -1981,7 +2007,8 @@ struct Program::Impl {
                 glsl << "layout(std430, binding = " << stage.bindings.size() << ") ";
                 if (binding.access == ComputeAccess::read) glsl << "readonly ";
                 if (binding.access == ComputeAccess::write) glsl << "writeonly ";
-                glsl << "buffer B" << slot << " { " << storageType(binding.type) << " data[]; } b" << slot << ";\n";
+                glsl << "buffer B" << bufferName(slot) << " { " << storageType(binding.type) << " data[]; } b"
+                     << bufferName(slot) << ";\n";
                 stage.bindings.push_back(binding);
             }
             if (!words.empty()) {
@@ -1991,16 +2018,7 @@ struct Program::Impl {
                 glsl << "} args;\n";
                 stage.pushWords.assign(words.begin(), words.end());
             }
-            if (usesPow)
-                glsl << "float hf_pow(float a, float b) {\n"
-                        "    if (b == 0.0) return 1.0;\n"
-                        "    if (b == 1.0) return a;\n"
-                        "    if (b == 2.0) return a * a;\n"
-                        "    float m = exp2(b * log2(abs(a)));\n"
-                        "    if (a >= 0.0 || isnan(a)) return m;\n"
-                        "    if (floor(b) != b) return uintBitsToFloat(0x7fc00000u);\n"
-                        "    return mod(b, 2.0) == 1.0 ? -m : m;\n"
-                        "}\n";
+            if (usesPow) glsl << ElementEmitter::helpers();
             if (usesHalfCast)
                 // Widen the packed bits explicitly. Some drivers eliminate a consecutive
                 // packHalf2x16/unpackHalf2x16 pair, including the required storage rounding.
@@ -2165,7 +2183,10 @@ struct Program::Impl {
     // its last axis once. Returns nothing for any other expression.
     std::optional<std::vector<size_t>> stackedComponents(size_t id) const {
         const auto& top = instructions[id];
-        if (top.layout.shape.empty() || isDynamic(top.layout.shape.back()))
+        // A stack needs a distinct insert for each component. Avoid allocating
+        // an expression-sized table when inspecting large flat materializations.
+        if (top.layout.shape.empty() || isDynamic(top.layout.shape.back()) ||
+            top.layout.shape.back() > instructions.size())
             return std::nullopt;
         const auto axis = uint32_t(top.layout.shape.size() - 1);
         std::vector<size_t> components(top.layout.shape.back(), std::numeric_limits<size_t>::max());
@@ -2379,10 +2400,23 @@ struct Program::Impl {
                 step.scratchSlot = addScratch(step.layout, storage, ComputeAccess::write);
                 ShaderEmitter emitter(*this);
                 ShaderEmitter::Scope scope{"    "};
-                const auto value = emitter.emit(step.a, "i", scope);
                 const auto target = emitter.buffer(step.scratchSlot, storage, ComputeAccess::write);
-                emitter.line(scope, target + "[i] = " + value + ";");
-                stages.push_back(emitter.finish(step.layout));
+                // Materialized local blocks have the same row fusion opportunity
+                // as program outputs. Share the strain and its derivatives across lanes.
+                auto rows = !step.layout.shape.empty() && step.layout.shape.back() <= 16
+                          ? stackedComponents(step.a) : std::nullopt;
+                if (rows) {
+                    for (size_t j = 0; j < rows->size(); ++j) {
+                        auto value = emitter.emit((*rows)[j], "i", scope);
+                        emitter.line(scope, target + "[i * " + literal(rows->size()) + " + " + literal(j) +
+                                                "] = " + value + ";");
+                    }
+                    stages.push_back(emitter.finish(instructions[rows->front()].layout));
+                } else {
+                    const auto value = emitter.emit(step.a, "i", scope);
+                    emitter.line(scope, target + "[i] = " + value + ";");
+                    stages.push_back(emitter.finish(step.layout));
+                }
             }
         }
 
@@ -2420,6 +2454,9 @@ struct Program::Impl {
             break;
         }
         const size_t firstScratch = inputBuffers + outputs.size();
+        // Repeated colors and solver sweeps often share identical shader code.
+        // Invocations keep independent resource bindings and push constants.
+        std::map<std::string_view, ComputePipeline*> pipelines;
         for (auto& stage : stages) {
             if (!fitsDevice(stage))
                 throw TensorStageLimit("tensor stage exceeds the device's storage binding or push constant limit");
@@ -2429,9 +2466,13 @@ struct Program::Impl {
                     literals.erase(literal);
                 }
             }
-            auto shader = Shader::compile(stage.source, ShaderType::compute);
-            stage.pipeline = resources->addComputePipeline(
-                shader, stage.bindings.size(), stage.pushWords.size() * sizeof(uint32_t));
+            auto& pipeline = pipelines[stage.source];
+            if (!pipeline) {
+                auto shader = Shader::compile(stage.source, ShaderType::compute);
+                pipeline = resources->addComputePipeline(shader, stage.bindings.size(),
+                                                         stage.pushWords.size() * sizeof(uint32_t));
+            }
+            stage.pipeline = pipeline;
         }
     }
 
@@ -2637,6 +2678,159 @@ struct Program::Impl {
         return extents;
     }
 };
+
+namespace {
+void scalarElement(const Expr& x) {
+    if (x.dtype() != DType::float32 || !x.shape().empty())
+        throw std::invalid_argument("element expressions require float32 scalars");
+}
+
+void elementNode(const ExprNode& n) {
+    if (n.type != DType::float32 || !n.shape.empty() ||
+        (n.kind != Kind::binary && n.kind != Kind::unary && n.kind != Kind::choose && n.kind != Kind::constant &&
+         n.kind != Kind::parameter && n.kind != Kind::input && n.kind != Kind::materialize))
+        throw std::invalid_argument("expected pointwise float32 element operations");
+}
+
+std::unordered_map<const ExprNode*, size_t> elementInputs(std::span<const Expr> inputs) {
+    std::unordered_map<const ExprNode*, size_t> args;
+    for (auto& x : inputs) {
+        scalarElement(x);
+        auto& n = *of(x);
+        if ((n.kind != Kind::input && n.kind != Kind::parameter) || !args.emplace(&n, args.size()).second)
+            throw std::invalid_argument("expected distinct scalar element inputs");
+    }
+    return args;
+}
+}  // namespace
+
+ElementDerivatives elementDerivatives(const Expr& energy, std::span<const Expr> variables) {
+    scalarElement(energy);
+    elementInputs(variables);
+    auto differentiate = [&](const Expr& y) { return vjp(std::array{y}, variables, std::array{Expr(1)}); };
+    ElementDerivatives d{differentiate(energy), {}};
+    for (size_t i = 0; i < variables.size(); ++i) {
+        auto row = differentiate(d.gradient[i]);
+        d.hessian.insert(d.hessian.end(), row.begin() + i, row.end());
+    }
+    return d;
+}
+
+std::vector<Expr> mapElements(std::span<const Expr> inputs, std::span<const Expr> outputs,
+                              std::span<const Expr> arguments) {
+    if (inputs.size() != arguments.size()) throw std::invalid_argument("expected one argument per element variable");
+    auto indices = elementInputs(inputs);
+    Shape shape;
+    for (const auto& a : arguments) {
+        if (a.dtype() != DType::float32) throw std::invalid_argument("expected float32 element argument");
+        shape = broadcast(shape, a.shape());
+    }
+    std::unordered_map<const ExprNode*, NodePtr> memo;
+    auto visit = [&](auto&& self, const NodePtr& n) -> NodePtr {
+        if (!n) return {};
+        if (auto it = memo.find(n.get()); it != memo.end()) return it->second;
+        elementNode(*n);
+        if (n->kind == Kind::input || n->kind == Kind::parameter) {
+            auto it = indices.find(n.get());
+            if (it == indices.end()) throw std::invalid_argument("undeclared element input " + n->name);
+            return of(arguments[it->second]);
+        }
+        auto c = *n;
+        c.lhs = self(self, n->lhs);
+        c.rhs = self(self, n->rhs);
+        c.third = self(self, n->third);
+        for (auto operand : {c.lhs, c.rhs, c.third})
+            if (operand) c.shape = broadcast(c.shape, operand->shape);
+        auto r = std::make_shared<const ExprNode>(std::move(c));
+        memo.emplace(n.get(), r);
+        return r;
+    };
+    std::vector<Expr> result;
+    for (const auto& y : outputs) {
+        auto r = wrap(visit(visit, of(y)));
+        result.push_back(r.shape() == shape ? r : r + full(shape, 0));
+    }
+    return result;
+}
+
+// Finite element inputs are finite by contract. Prune structural zeros from
+// sparse Jacobians and share common subexpressions across gradient/Hessian
+// lanes before either batching or emitting the fused block.
+std::vector<Expr> ElementEmitter::optimize(std::span<const Expr> outputs) {
+    std::unordered_map<const ExprNode*, NodePtr> memo;
+    using Key = std::tuple<Kind, Op, uint32_t, const ExprNode*, const ExprNode*, const ExprNode*>;
+    std::map<Key, NodePtr> common;
+    auto simplify = [&](auto&& self, const NodePtr& n) -> NodePtr {
+        if (!n || n->kind == Kind::input || n->kind == Kind::parameter) return n;
+        if (auto it = memo.find(n.get()); it != memo.end()) return it->second;
+        elementNode(*n);
+        auto a = self(self, n->lhs), b = self(self, n->rhs), c = self(self, n->third);
+        auto is = [](const NodePtr& v, double k) { return v && v->kind == Kind::constant && v->value == k; };
+        NodePtr r;
+        if (n->kind == Kind::binary) {
+            switch (n->op) {
+                case Op::add:
+                    if (is(a, 0))
+                        r = b;
+                    else if (is(b, 0))
+                        r = a;
+                    break;
+                case Op::subtract:
+                    if (is(b, 0)) r = a;
+                    break;
+                case Op::multiply:
+                    if (is(a, 0) || is(b, 1))
+                        r = a;
+                    else if (is(b, 0) || is(a, 1))
+                        r = b;
+                    break;
+                case Op::divide:
+                    if (is(b, 1)) r = a;
+                    break;
+                default:
+                    break;
+            }
+        }
+        if (n->kind == Kind::unary && n->op == Op::negate && is(a, 0)) r = a;
+        if (n->kind == Kind::materialize) r = a;
+        if (!r) {
+            auto& slot = common[{n->kind, n->op, std::bit_cast<uint32_t>(float(n->value)), a.get(), b.get(), c.get()}];
+            if (!slot) {
+                auto x = *n;
+                x.lhs = a;
+                x.rhs = b;
+                x.third = c;
+                slot = std::make_shared<const ExprNode>(std::move(x));
+            }
+            r = slot;
+        }
+        memo.emplace(n.get(), r);
+        return r;
+    };
+    std::vector<Expr> result;
+    for (auto& y : outputs) result.push_back(wrap(simplify(simplify, of(y))));
+    return result;
+}
+
+std::string ElementEmitter::emit(std::span<const Expr> inputs, std::span<const std::string> sources,
+                                 std::span<const Expr> outputs, std::span<const std::string> destinations) {
+    if (inputs.size() != sources.size() || outputs.size() != destinations.size())
+        throw std::logic_error("element kernel argument count mismatch");
+    Program::Impl plan;
+    auto args = elementInputs(inputs);
+    std::unordered_map<const ExprNode*, size_t> values;
+    for (auto& y : outputs) plan.outputs.push_back(plan.lower(*of(y), values, args));
+    Program::Impl::ShaderEmitter emitter(plan);
+    Program::Impl::ShaderEmitter::Scope scope{"    ", {}};
+    for (auto [n, id] : values) {
+        elementNode(*n);
+        if (auto it = args.find(n); it != args.end()) scope.values[{id, "0u"}] = "(" + sources[it->second] + ")";
+    }
+    std::string stores;
+    for (size_t i = 0; i < outputs.size(); ++i)
+        stores += "    " + destinations[i] + " = " + emitter.emit(plan.outputs[i], "0u", scope) + ";\n";
+    return "{\n" + emitter.body.str() + stores + "}\n";
+}
 
 Program::Program(std::shared_ptr<const Impl> impl) : impl(std::move(impl)) {}
 Program::Program(Program&&) noexcept = default;

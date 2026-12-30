@@ -255,7 +255,7 @@ public:
     std::vector<Index> colorEnds;
     std::shared_ptr<detail::FabricPass> fabric;
 
-    std::array<ComputeBinding, 10> fabricBindings() const {
+    std::array<ComputeBinding, 11> fabricBindings() const {
         return {bindings[0],
                 bindings[1],
                 bindings[2],
@@ -265,7 +265,8 @@ public:
                 ComputeBinding{fabric->weights, ComputeAccess::readWrite},
                 ComputeBinding{fabric->multipliers, ComputeAccess::readWrite},
                 ComputeBinding{bindings[9].region, ComputeAccess::read},
-                bindings[3]};
+                bindings[3],
+                ComputeBinding{fabric->coefficients, ComputeAccess::read}};
     }
 
     static std::array<uint32_t, 3> workgroups(uint32_t invocations) {
@@ -309,7 +310,7 @@ public:
             passes.push_back(command(pc));
         };
         // The same interpolation and projection passes bracket either AVBD schedule.
-        std::array<ComputeBinding, 10> storage{};
+        std::array<ComputeBinding, 11> storage{};
         std::vector<std::array<Index, 8>> uniforms;
         if (fabric) {
             storage = fabricBindings();
@@ -320,7 +321,7 @@ public:
         }
         auto fabricPass = [&](Index mode, Index groups = 1) {
             const auto y = std::min(groups, 65535u);
-            passes.push_back({fabric->pipeline,
+            passes.push_back({mode >= 5 ? fabric->elastic : fabric->pipeline,
                               storage,
                               std::as_bytes(std::span(uniforms[mode])),
                               {parameters.batch[0], y, (groups - 1) / y + 1}});
@@ -1239,15 +1240,31 @@ tensor::Expr FabricStrain::energy(const tensor::Expr& warpStiffness, const tenso
     auto membrane = warpStiffness * warp * warp + weftStiffness * weft * weft + shearStiffness * shear * shear +
                     2.f * coupling * warp * weft;
     auto bending = bendingStiffness * (kuu * kuu + 2.f * kuv * kuv + kvv * kvv);
-    return .5f * tensor::sum(area * (membrane + bending), 0);
+    auto result = .5f * area * (membrane + bending);
+    return result.shape().empty() ? result : tensor::sum(result, 0);
+}
+
+void Model::setFabricEnergy(DeformableBody body, const FabricLaw& law, FabricTangent tangent) {
+    auto& p = impl->fabric.panels.at(Index(body));
+    p.energy = detail::Energy(law, tangent);
+}
+
+StateExpressions::Deformable Model::fabricStep(const StateExpressions::Deformable& state, float dt, uint32_t iterations,
+                                               FabricInputs inputs) const {
+    checkPositive(dt, "fabric timestep");
+    if (!iterations || impl->fabric.panels.empty() || impl->fabric.panels.size() != impl->soft.size() ||
+        !impl->rigid.empty())
+        throw std::invalid_argument("fabric_step requires spline-only models and positive iterations");
+    return detail::fabricStep(impl->fabric, impl->topology, impl->gravity, state, dt, iterations, inputs);
+}
+
+uint32_t Model::fabricPointCount(DeformableBody body) const {
+    return indexOf(impl->fabric.panels.at(Index(body)).quadrature.size());
 }
 
 tensor::Expr Model::fabricEnergy(DeformableBody body, const tensor::Expr& positions) const {
-    const auto& m = impl->fabric.panels.at(Index(body)).fabric;
-    using tensor::Expr;
-    return fabricStrain(body, positions)
-        .energy(Expr(m.warpStiffness), Expr(m.weftStiffness), Expr(m.shearStiffness), Expr(m.bendingStiffness),
-                Expr(m.coupling));
+    const auto& p = impl->fabric.panels.at(Index(body));
+    return p.energy.evaluate(fabricStrain(body, positions), p.fabric);
 }
 
 tensor::Expr Model::elasticEnergy(DeformableBody body, const tensor::Expr& positions,
@@ -1907,6 +1924,11 @@ StateExpressions Model::stepState(const StateExpressions& state, const std::opti
     float dt, RigidContactSettings contact, const std::optional<tensor::Expr>& frictionScale,
     const std::optional<tensor::Expr>& elasticityScale,
     const std::optional<tensor::Expr>& forces, const std::optional<tensor::Expr>& torques) const {
+    if (!state.rigid && state.deformable && !impl->fabric.panels.empty()) {
+        if (actions || frictionScale || elasticityScale || forces || torques)
+            throw std::invalid_argument("use fabric_step to specify spline material fields and accelerations");
+        return {{}, fabricStep(*state.deformable, dt)};
+    }
     if (!state.rigid) throw std::invalid_argument("functional stepping requires rigid bodies");
     StateExpressions result;
     const auto& r = *state.rigid;
@@ -2179,6 +2201,13 @@ std::unique_ptr<SampledSurface> World::sampleSurface(DeformableBody body, std::a
     impl->checkInstance(instance);
     auto offset = instance * impl->realCount + impl->soft.at(Index(body)).first;
     return detail::sample(*impl->resources, impl->panels.at(Index(body)), *impl->positions, offset, resolution);
+}
+
+void World::setFabricMaterial(DeformableBody body, std::span<const FabricMaterial> field) {
+    if (!impl->solver.fabric) throw std::invalid_argument("expected a spline shell");
+    std::lock_guard lock(impl->submissionMutex);
+    impl->device->waitIdle();
+    impl->solver.fabric->update(Index(body), field);
 }
 
 void World::setConstraintWeights(Constraint id, std::span<const float> weights) {

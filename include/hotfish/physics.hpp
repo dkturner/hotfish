@@ -143,6 +143,14 @@ struct FabricStrain {
                                        const tensor::Expr& coupling) const;
 };
 
+/// Material coefficients in the same order as the columns of a fabric field.
+struct FabricCoefficients {
+    tensor::Expr warp, weft, shear, bending, damping, coupling;
+};
+/// Return energy per unit rest area. The callback builds a scalar tensor graph once.
+using FabricLaw = std::function<tensor::Expr(const FabricStrain&, const FabricCoefficients&)>;
+enum class FabricTangent { GaussNewton, Exact };
+
 /// Evaluate a pin field at the Greville abscissae in u-fast order.
 HOTFISH_PUBLIC std::vector<float> surfaceWeights(const geom::BSplineSurface& panel,
                                                  const std::function<float(double, double)>& field);
@@ -277,6 +285,13 @@ struct StateExpressions {
     HOTFISH_PUBLIC std::vector<tensor::Expr> fields() const;
 };
 
+/// Functional spline step inputs. Control fields have shape (controls, batch, 3).
+/// Materials are (6,), (points, 6) or (points, batch, 6) in FabricCoefficients order.
+/// Constraint weights and targets are (rows,) and (rows, 3) in declaration order.
+struct FabricInputs {
+    std::optional<tensor::Expr> material, weights, targets, acceleration, positionCorrection, velocityImpulse;
+};
+
 /// Forces on particles and the opposite world-space force and torque about each rigid centre of mass.
 struct ParticleLoads {
     tensor::Expr particles, forces, torques;
@@ -386,6 +401,13 @@ public:
     HOTFISH_PUBLIC DeformableBody addShell(const geom::BSplineSurface& panel, ElasticMaterial material,
                                            float thickness = .001f, Pose pose = {}, ContactMaterial contact = {},
                                            std::array<uint32_t, 2> collisionResolution = {});
+    /// Replace the constitutive law before compilation. No callbacks run during simulation.
+    HOTFISH_PUBLIC void setFabricEnergy(DeformableBody body, const FabricLaw& law,
+                                        FabricTangent tangent = FabricTangent::GaussNewton);
+    /// One differentiable substep for a collection of spline panels, including ordered pin and seam projections.
+    HOTFISH_PUBLIC StateExpressions::Deformable fabricStep(const StateExpressions::Deformable& state, float dt,
+                                                           uint32_t iterations = 1, FabricInputs inputs = {}) const;
+    HOTFISH_PUBLIC uint32_t fabricPointCount(DeformableBody body) const;
     HOTFISH_PUBLIC FabricStrain fabricStrain(DeformableBody body, const tensor::Expr& positions) const;
     HOTFISH_PUBLIC tensor::Expr fabricEnergy(DeformableBody body, const tensor::Expr& positions) const;
     HOTFISH_PUBLIC const geom::BSplineSurface& panel(DeformableBody body) const;
@@ -508,6 +530,8 @@ public:
     /// Update elastic coefficients without changing the rest mesh or mass.
     HOTFISH_PUBLIC void setElasticity(DeformableBody body, float youngModulus, float poissonRatio,
                                       uint32_t instance = 0);
+    /// Replace moduli and damping at one or all quadrature points. Mass and grain are rest data.
+    HOTFISH_PUBLIC void setFabricMaterial(DeformableBody body, std::span<const FabricMaterial> field);
     /// Set the normalized actuator commands for an environment until the next update or reset.
     HOTFISH_PUBLIC void setMotorCommands(std::span<const float> commands, uint32_t instance = 0);
     /// View the joint coordinate and its rate in radians or metres and seconds.

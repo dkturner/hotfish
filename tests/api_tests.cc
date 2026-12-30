@@ -53,6 +53,36 @@ void geometry() {
     }
 }
 
+void elements(Device& device) {
+    auto a = parameter("a"), b = parameter("b");
+    auto local = elementDerivatives(a * a * b + 3 * b * b, std::array{a, b});
+    auto x = input("x", {2});
+    auto H = mapElements(std::array{a, b}, local.hessian, std::array{x, Expr(2)});
+    auto program = compile(device, std::array{x}, H);
+    std::array<float, 2> samples{2, -3};
+    auto h = program.evaluate(std::array{HostArgument(std::span<const float>(samples))});
+    check(h[0][1] == 4 && h[1][1] == -6 && h[2][0] == 6, "packed element Hessian");
+
+    Model model;
+    auto panel = geom::BSplineSurface::rectangle(1, 1, {1, 1}, {2, 2});
+    auto body = model.addShell(panel);
+    model.setFabricEnergy(
+        body, [](const FabricStrain& s, const FabricCoefficients& m) { return .5f * m.warp * s.warp * s.warp; });
+    model.pinEdge(body, PanelEdge::uMin);
+    auto next = model.fabricStep(*model.initialState().deformable, .01f);
+    Tensor positions(device, {9, 1, 3}, BufferUsageFlag::Shared);
+    auto step = compile(device, {}, std::array{next.position});
+    step.run(device, {}, std::array{positions.view()});
+    auto world = model.compile(device, AVBD{.iterations = 1});
+    world->setFabricMaterial(body, std::array{FabricMaterial{}});
+    world->step(.01f);
+    auto view = world->positions(body);
+    std::array<float, 27> points;
+    view.region().buffer->getData(view.region().byteOffset, reinterpret_cast<char*>(points.data()), sizeof(points));
+    for (size_t i = 0; i < points.size(); ++i)
+        check(std::abs(get(positions, i) - points[i]) < 1e-6f, "tensor/world positions");
+}
+
 void reverse(Device& device) {
     Tensor x(device, {1}, BufferUsageFlag::Shared), seed(device, {1}, BufferUsageFlag::Shared),
         dx(device, {1}, BufferUsageFlag::Shared);
@@ -128,6 +158,7 @@ int main() {
     try {
         geometry();
         auto device = Device::create(true, true);
+        elements(*device);
         reverse(*device);
         simulation(*device);
         kernel(*device);

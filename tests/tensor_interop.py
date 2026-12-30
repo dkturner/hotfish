@@ -213,6 +213,38 @@ def check_autodiff(framework, adapter):
         np.testing.assert_allclose(poisson_gradient, 2 * measure * strain**2 * (d_lambda / 2 + d_mu), rtol=2e-5)
 
 
+def check_fabric_rollout(adapter):
+    """Differentiate three spline steps with an intermediate checkpoint."""
+    import torch
+
+    device = direct.Device(validation=True, adapter=adapter)
+    panel = geom.BSplineSurface.rectangle(1., .7, (1, 1), degree=2)
+    model = physics.Model()
+    body = model.add_shell(panel)
+    model.pin_edge(body, "u_min")
+    state = model.state_inputs()
+    action = tensor.input("acceleration", state.deformable_position.shape)
+    coefficients = tensor.input("material", (6,))
+    step = model.fabric_step(state, .01, material=coefficients, acceleration=action)
+    rollout = tensor.compile_rollout(device, state, action, step, parameters=[coefficients],
+                                     checkpoint_interval=2).as_torch()
+    x = torch.tensor(panel.control_points)[:, None, :].contiguous()
+    actions = torch.zeros((3, *x.shape), requires_grad=True)
+    values = torch.tensor([1200., 800., 150., .002, .002, 0.], requires_grad=True)
+
+    def loss(material):
+        result, _ = rollout((x, x*2), actions, (material,))
+        return result[0][:, :, 0].sum()
+
+    gradient, da = torch.autograd.grad(loss(values), (values, actions))
+    assert torch.isfinite(da).all() and da.abs().max() > 0
+    with torch.no_grad():
+        delta = torch.tensor([10., 0, 0, 0, 0, 0])
+        fd = (loss(values+delta)-loss(values-delta))/20
+    assert fd.abs() > 1e-6
+    torch.testing.assert_close(gradient[0], fd, rtol=.02, atol=1e-7)
+
+
 def check_rollout(framework, cuda, adapter):
     from contextlib import nullcontext
     import numpy as np
@@ -475,6 +507,9 @@ if __name__ == "__main__":
     print(f"{args.framework} elastic energy and gradients passed")
     check_rollout(args.framework, args.cuda, args.adapter)
     print(f"{args.framework} checkpointed rollout and gradients passed ({'CUDA' if args.cuda else 'CPU'})")
+    if args.framework == "torch" and not args.cuda:
+        check_fabric_rollout(args.adapter)
+        print("torch checkpointed spline material and acceleration gradients passed")
     check_dynamic(args.framework, args.cuda, args.adapter)
     print(f"{args.framework} run-time extents and float16 passed ({'CUDA' if args.cuda else 'CPU'})")
     check_narrow_types(args.framework, args.cuda, args.adapter)

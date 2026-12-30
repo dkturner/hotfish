@@ -321,6 +321,18 @@ using HostArgument = std::variant<std::span<const float>, float, std::span<const
 /// Packed typed output. Float16 and bfloat16 results are floats rounded to the declared precision.
 using HostResult = std::variant<std::vector<float>, std::vector<uint32_t>, std::vector<int32_t>, std::vector<uint8_t>>;
 
+/// Apply a scalar float32 expression graph independently over broadcast arguments.
+/// The result is an ordinary differentiable expression. Reductions belong outside the element.
+HOTFISH_PUBLIC std::vector<Expr> mapElements(std::span<const Expr> inputs, std::span<const Expr> outputs,
+                                             std::span<const Expr> arguments);
+
+/// Local derivatives in the order of the scalar inputs. The Hessian is packed
+/// by rows of the upper triangle. No global matrix is assembled.
+struct ElementDerivatives {
+    std::vector<Expr> gradient, hessian;
+};
+HOTFISH_PUBLIC ElementDerivatives elementDerivatives(const Expr& energy, std::span<const Expr> variables);
+
 /// A reusable Vulkan program that evaluates tensor expressions in ordered dispatches.
 class Program {
 public:
@@ -362,6 +374,7 @@ private:
     friend HOTFISH_PUBLIC Program compile(ResourceGroup& resources, std::span<const Expr> inputs,
                                          std::span<const Expr> outputs);
     friend class Sequence;
+    friend struct ElementEmitter;
 };
 
 /// Compile symbolic expressions into Vulkan dispatches. Arguments are bound in declaration order.

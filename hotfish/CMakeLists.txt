@@ -54,7 +54,7 @@ set(hotfish_SOURCES
     robot.cc
     urdf.cc
     vertex.cc
-    physics_fabric.comp
+    fabric_elements.cc
     spline_sample.comp
     physics_sdf.cc
     physics.comp
@@ -109,7 +109,7 @@ foreach(SHADER IN LISTS SHADERS)
         if(FILENAME STREQUAL "physics.comp")
             list(APPEND shader_dependencies physics_soft.glsl closest_features.glsl)
         endif()
-        if(FILENAME STREQUAL "physics.comp" OR FILENAME STREQUAL "physics_rods.comp" OR FILENAME STREQUAL "physics_fabric.comp")
+        if(FILENAME STREQUAL "physics.comp" OR FILENAME STREQUAL "physics_rods.comp")
             list(APPEND shader_dependencies quaternion.glsl)
         endif()
         if(FILENAME STREQUAL "physics_vertex.comp" OR FILENAME STREQUAL "physics_proximity.comp")
@@ -176,6 +176,8 @@ foreach(TXT IN LISTS SHADER_EMBEDDED)
     FileEmbedAdd(${TXT})
 endforeach()
 FileEmbedAdd(${CMAKE_CURRENT_SOURCE_DIR}/default.frag)
+FileEmbedAdd(${CMAKE_CURRENT_SOURCE_DIR}/element_schedule.glsl)
+FileEmbedAdd(${CMAKE_CURRENT_SOURCE_DIR}/quaternion.glsl)
 FileEmbedAdd(${CMAKE_CURRENT_SOURCE_DIR}/hsv.glsl)
 FileEmbedAdd(${CMAKE_CURRENT_SOURCE_DIR}/shaders.procedural.glsl)
 FileEmbedAdd(${CMAKE_CURRENT_SOURCE_DIR}/shaders.ray.glsl)

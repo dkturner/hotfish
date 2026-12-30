@@ -28,6 +28,10 @@ def signature(line):
     # An arbitrary object can also be a DataStream, which returns a byte count.
     if args.strip() == "def set_data(self, offset: int, data: typing.Any)":
         result = "int | None:"
+    # This step always returns the deformable namedtuple, even though the
+    # shared state-packing helper can construct several different records.
+    if args.strip().startswith("def fabric_step("):
+        result = "DeformableState:"
     return args + arrow + result
 
 

@@ -88,6 +88,105 @@ class Splines(unittest.TestCase):
         self.assertAlmostEqual(float(g), expected, places=6)
         self.assertAlmostEqual(float(e), 1200 * expected, places=4)
 
+    def test_element_derivatives(self):
+        a, b = tensor.parameter("a"), tensor.parameter("b")
+        grad, hess = tensor.element_derivatives(a*a*b + 3*b*b, [a, b])
+        x = tensor.input("x", [3])
+        values = np.array([-1., 0., 2.], np.float32)
+        expressions = tensor.map_elements([a, b], grad+hess, [x, tensor.Expr(2.)])
+        actual = evaluate([x], expressions, [upload(values).view])
+        expected = [4*values, values**2+12, np.full(3, 4), 2*values, np.full(3, 6)]
+        np.testing.assert_allclose(actual, expected)
+        with self.assertRaises(ValueError):
+            tensor.map_elements([a], [a*b], [x])
+
+    def test_custom_law_and_field(self):
+        panel = geom.BSplineSurface.rectangle(1, 1, (1, 1), degree=2)
+        model = physics.Model(gravity=(0, 0, 0))
+        body = model.add_shell(panel)
+        captured = tensor.parameter("undeclared")
+        with self.assertRaises(ValueError):
+            model.set_fabric_energy(body, lambda s, c: captured*s.warp)
+        calls = []
+
+        def density(s, c):
+            calls.append(1)
+            e = s.warp*s.warp
+            return c.warp*(.5*e + 4*e*e)
+
+        model.set_fabric_energy(body, density, physics.FabricTangent.EXACT)
+        model.pin_edge(body, "u_min")
+        x = tensor.input("x", [9, 3])
+        points = np.array(panel.control_points, np.float32)
+        energy, = evaluate([x], [model.fabric_energy(body, x)], [upload(points*[1.1, 1, 1]).view])
+        self.assertAlmostEqual(float(energy), 1200*(.5*.105**2 + 4*.105**4), places=4)
+        world = model.compile(device, physics.AVBD(iterations=2))
+        n = model.fabric_point_count(body)
+        self.assertEqual(n, 16)
+        off = physics.FabricMaterial(warp_stiffness=0)
+        on = physics.FabricMaterial()
+        with self.assertRaises(ValueError):
+            world.set_fabric_material(body, [off, on])
+        with self.assertRaises(ValueError):
+            world.set_fabric_material(body, physics.FabricMaterial(area_density=.8))
+
+        def extension(field):
+            world.set_fabric_material(body, field)
+            world.reset()
+            world.set_vertex_velocities(body, points*[2, 0, 0])
+            world.step(.02)
+            return read(world.positions(body))[2::3, 0].mean()
+
+        free = extension(off)
+        self.assertAlmostEqual(float(free), 1.04, places=5)
+        self.assertLess(extension(on), extension([off, on]*(n//2)))
+        self.assertLess(extension([off, on]*(n//2)), free)
+        self.assertEqual(len(calls), 1)
+
+    def test_functional_fabric(self):
+        panel = geom.BSplineSurface.rectangle(1, .7, (1, 1), degree=2)
+        model = physics.Model()
+        body = model.add_shell(panel)
+        pins = model.pin_edge(body, "u_min")
+        world = model.compile(device, physics.AVBD(iterations=1))
+        weights = np.array([1., .5, .8], np.float32)
+        world.set_constraint_weights(pins, weights)
+        points = np.array(panel.control_points, np.float32)
+        velocity = points * np.array([2., .1, 1.], np.float32)
+        world.set_vertex_velocities(body, velocity)
+        dt = .012
+        world.step(dt)
+        state = model.state_inputs()
+        k, w = tensor.input("k", (6,)), tensor.input("w", (3,))
+        out = model.fabric_step(state, dt, material=k, weights=w)
+        y = out.deformable_position
+        loss = tensor.sum(tensor.sum(tensor.sum(y, 2), 1), 0)
+        derivatives = tensor.vjp([loss], [*state, k, w], [tensor.Expr(1.)])
+        program = tensor.compile(device, [*state, k, w], [y, *derivatives])
+        buffers = [tensor.Tensor(device, e.shape, host_visible=True) for e in [y, *derivatives]]
+        params = np.array([1200., 800., 150., .002, .002, 0.], np.float32)
+
+        def run(coeff, strength):
+            args = [upload(a) for a in [points[:, None], velocity[:, None], coeff, strength]]
+            program.run(device, [a.view for a in args], [a.view for a in buffers])
+            return [read(a.view).copy() for a in buffers]
+
+        result, dx, dv, dk, dw = run(params, weights)
+        np.testing.assert_allclose(result[:, 0], read(world.positions(body)), atol=2e-6)
+        self.assertTrue(np.isfinite(dx).all() and np.isfinite(dv).all())
+        # Central differences away from the hard pin and contact boundaries.
+        for field, i, h, grad in [(params, 0, 20., dk), (weights, 1, .01, dw)]:
+            saved = field[i]
+            field[i] = saved+h
+            plus = run(params, weights)[0]
+            field[i] = saved-h
+            minus = run(params, weights)[0]
+            field[i] = saved
+            fd = (plus-minus).sum()/(2*h)
+            self.assertGreater(abs(fd), 1.e-7)
+            self.assertAlmostEqual(float(grad[i]/fd), 1., delta=.025)
+
+
     def test_weighted_field(self):
         for spans in ((1, 1), (2, 2)):
             s = geom.BSplineSurface.rectangle(1, 1, spans)
@@ -210,6 +309,21 @@ class Splines(unittest.TestCase):
             self.assertTrue(np.isfinite(x).all() and np.isfinite(y).all())
             self.assertLess(abs(x[3, 2]-y[0, 2]), .005)
             np.testing.assert_allclose(x[::4], np.array(m.panel(a).control_points)[::4], atol=1e-6)
+
+    def test_batched_creased_seam(self):
+        m = physics.Model()
+        panel = geom.BSplineSurface.rectangle(1., 1., degree=2)
+        a = m.add_shell(panel)
+        b = m.add_shell(panel, pose=physics.Pose((1., 0., .01)))
+        m.pin_surface(a, weight=lambda u, v: (1-u)**2)
+        m.add_seam(a, "u_max", b, "u_min", kind="creased", samples=3, angle=.15)
+        world = m.compile(device, physics.AVBD(iterations=2), batch_size=2)
+        world.step(.01)
+        expected = np.stack([np.concatenate([read(world.positions(body, i)) for body in (a, b)])
+                             for i in range(2)], axis=1)
+        step = m.fabric_step(m.initial_state(2), .01, iterations=2)
+        actual, = evaluate([], [step.deformable_position], [])
+        np.testing.assert_allclose(actual, expected, atol=1e-5)
 
     def test_contact(self):
         m = physics.Model()

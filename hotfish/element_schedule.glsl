@@ -1,12 +1,16 @@
 // Copyright (c) 2026 David Turner
 // SPDX-License-Identifier: Apache-2.0
-#version 450
-#extension GL_GOOGLE_include_directive : require
-#include "quaternion.glsl"
+// Execution schedule for generated tensor elements. Only indexed loads,
+// ordered updates, group reduction and rigid world storage live here.
 
 // Contact transfer and projection use one group per environment. The elastic
 // solve uses a group per control. No two controls in a color share a span.
+#ifdef ELASTIC
+// Each nonempty span contributes sixteen quadrature points.
+layout(local_size_x=16) in;
+#else
 layout(local_size_x=64) in;
+#endif
 layout(std430,binding=0) coherent buffer Positions { float pos[]; };
 layout(std430,binding=1) buffer Poses { float poses[]; };
 layout(std430,binding=2) coherent buffer State { vec4 state[]; };
@@ -17,6 +21,7 @@ layout(std430,binding=6) buffer Weights { float weights[]; };
 layout(std430,binding=7) buffer Multipliers { vec4 multipliers[]; };
 layout(std430,binding=8) readonly buffer Status { uint status[]; };
 layout(std430,binding=9) readonly buffer Source { float src[]; };
+layout(std430,binding=10) readonly buffer Field { vec4 coefficients[]; };
 layout(push_constant) uniform Params {
     uint total, bodies, stride, iterations, mode;
     float h;
@@ -33,15 +38,17 @@ void put(uint i, vec3 p) {
 }
 vec3 previous(uint i) { return state[base+3*i].xyz; }
 void syncGroup() { groupMemoryBarrier(); barrier(); }
-vec3 unit(vec3 x) { return x*inversesqrt(max(dot(x,x),1e-30)); }
 
+#ifndef ELASTIC
 void interpolate(uint r) {
     uvec2 row=data[data[0].y+r].xy;
     vec3 p=vec3(0), v=p;
     for (uint j=0; j<row.y; ++j) {
         uvec2 w=data[row.x+j].xy;
-        p+=uintBitsToFloat(w.y)*point(w.x);
-        v+=uintBitsToFloat(w.y)*state[base+3*w.x+2].xyz;
+        vec3 dp,dv;
+        // @interpolate
+        p+=dp;
+        v+=dv;
     }
     state[base+stride-data[0].z+r]=vec4(p,0);
     state[base+3*(count+r)+2]=vec4(v,0);
@@ -57,20 +64,21 @@ void predict(uint i) {
     for (uint j=0; j<c.w; ++j) {
         uvec2 w=data[c.z+j].xy;
         uint p=base+3*w.x;
-        float a=model[2*i].w*uintBitsToFloat(w.y);
-        vec3 y=state[base+stride-total+w.x].xyz;
-        x+=a*(y-state[p+1].xyz);
-        residual+=a*(state[p+2].xyz-(y-state[p].xyz)/h);
+        vec3 dp,dv;
+        // @contact
+        x+=dp;
+        residual+=dv;
     }
     put(i,x);
     state[s+1]=vec4(x,1);
     state[s+2].xyz=residual;
 }
 
-// Local Gauss-Newton block for Green strain and change of second fundamental
+#else
+// Local element block for Green strain and change of second fundamental
 // form in the rest warp/weft frame. The bending derivative includes d(normal).
-shared vec3 gradient[64];
-shared mat3 hessian[64];
+shared vec3 gradient[gl_WorkGroupSize.x];
+shared mat3 hessian[gl_WorkGroupSize.x];
 void solve(uint i, uint lane) {
     float im=model[2*i].w;
     if (im==0 || state[base+3*i+1].w==0) return;
@@ -78,14 +86,16 @@ void solve(uint i, uint lane) {
     vec3 g=vec3(0);
     mat3 H=mat3(0);
     uvec2 refs=data[data[0].w+i].xy;
-    for (uint j=lane; j<refs.y; j+=64) {
+    for (uint j=lane; j<refs.y; j+=gl_WorkGroupSize.x) {
         uvec2 link=data[refs.x+j].xy;
         uint q=link.x;
-        vec4 ref=uintBitsToFloat(data[q]), k=uintBitsToFloat(data[q+1]);
-        vec2 material=uintBitsToFloat(data[q+2].xy);
+        vec4 ref=uintBitsToFloat(data[q]);
+        uvec3 record=data[q+1].xyz;
+        vec4 k=coefficients[record.x];
+        vec2 material=coefficients[record.x+1].xy;
         vec3 U=vec3(0), V=U, A=U, B=U, C=U, dU=U, dV=U;
-        for (uint l=0; l<data[q+2].z; ++l) {
-            uint b=q+3+2*l;
+        for (uint l=0; l<SUPPORT_WIDTH; ++l) {
+            uint b=q+2+2*l;
             vec3 w=uintBitsToFloat(data[b].yzw);
             vec2 t=uintBitsToFloat(data[b+1].xy);
             uint id=data[b].x;
@@ -94,31 +104,13 @@ void solve(uint i, uint lane) {
             dU+=w.x*dp; dV+=w.y*dp;
         }
         vec3 w=uintBitsToFloat(data[link.y].yzw);
-        float beta=material.x/h;
-        vec3 strain=vec3(.5*(dot(U,U)-1),.5*(dot(V,V)-1),dot(U,V));
-        strain+=beta*vec3(dot(U,dU),dot(V,dV),dot(U,dV)+dot(V,dU));
-        mat3 K=mat3(k.x,material.y,0,material.y,k.y,0,0,0,k.z);
-        mat3 J=mat3(w.x*U,w.y*V,w.x*V+w.y*U);
-        float a=ref.x*im*h*h;
-        g+=a*(J*(K*strain));
-        H+=a*(1+beta)*(J*K*transpose(J));
-        if (k.w==0) continue;
-        vec3 N=cross(U,V);
-        float jac=length(N);
-        if (jac<1e-8) continue;
-        N/=jac;
-        mat3 second=mat3(A,B,C);
-        vec3 curvature=N*second-ref.yzw;
-        vec3 dw=vec3(w.z,uintBitsToFloat(data[link.y+1].xy));
-        vec3 d=dw-((w.x*cross(V,N)+w.y*cross(N,U))/jac)*second;
-        vec3 m=a*k.w*vec3(1,2,1)*d;
-        g+=dot(m,curvature)*N;
-        H+=dot(m,d)*outerProduct(N,N);
+        vec2 secondWeights=uintBitsToFloat(data[link.y+1].xy);
+        // @element
     }
     gradient[lane]=g;
     hessian[lane]=H;
     barrier();
-    for (uint n=32; n>0; n/=2) {
+    for (uint n=gl_WorkGroupSize.x/2; n>0; n/=2) {
         if (lane<n) {
             gradient[lane]+=gradient[lane+n];
             hessian[lane]+=hessian[lane+n];
@@ -126,11 +118,25 @@ void solve(uint i, uint lane) {
         barrier();
     }
     if (lane==0) {
-        g=gradient[0]+x-state[base+3*i+1].xyz;
-        put(i,x-inverse(mat3(1)+hessian[0])*g);
+        vec3 target=state[base+3*i+1].xyz;
+        vec3 change;
+        // @solve
+        put(i,x+change);
     }
 }
 
+void main() {
+    if (backup!=0 && (status[0]!=0 || status[1]!=0)) return;
+    env=gl_WorkGroupID.x;
+    base=env*stride;
+    count=data[0].x;
+    uvec2 bucket=data[data[1].x+(mode-5)].xy;
+    uint j=gl_WorkGroupID.y+gl_NumWorkGroups.y*gl_WorkGroupID.z;
+    if (j<bucket.y) solve(data[bucket.x+j].x,gl_LocalInvocationIndex);
+}
+#endif
+
+#ifndef ELASTIC
 float mobilityOf(uint i) { return model[2*i].w*state[base+3*i+1].w; }
 
 // Fold rows constrain the signed dihedral about the first boundary tangent.
@@ -140,12 +146,10 @@ void foldRow(uvec4 row, float angle, float compliance, inout float lambda) {
         uvec4 b=data[row.x+j];
         D+=outerProduct(point(b.x),uintBitsToFloat(b.yzw));
     }
-    vec3 t=unit(D[2]), a=D[0]-t*dot(t,D[0]), b=D[1]-t*dot(t,D[1]);
-    if (min(dot(a,a),dot(b,b))<1e-12 || length(D[2])<1e-6) return;
-    float error=atan(dot(t,cross(a,-b)),dot(a,-b))-angle;
-    error=atan(sin(error),cos(error));
-    vec3 A=-cross(t,a)/dot(a,a), B=cross(t,b)/dot(b,b);
-    mat3 J=mat3(A,B,-(dot(t,D[0])*A+dot(t,D[1])*B)/length(D[2]));
+    mat3 J;
+    float error,valid;
+    // @dihedral
+    if (valid==0) return;
     float denom=compliance;
     for (uint j=0; j<row.y; ++j) {
         uvec4 w=data[row.x+j];
@@ -153,7 +157,8 @@ void foldRow(uvec4 row, float angle, float compliance, inout float lambda) {
         denom+=mobilityOf(w.x)*dot(d,d);
     }
     if (denom==0) return;
-    float step=-(error+compliance*lambda)/denom;
+    float step;
+    // @fold
     lambda+=step;
     for (uint j=0; j<row.y; ++j) {
         uvec4 w=data[row.x+j];
@@ -167,10 +172,10 @@ void constrain(uint i, uint iteration) {
     uint k=data[1].z+2*i, slot=env*data[1].w+i;
     uvec4 row=data[k];
     vec3 params=uintBitsToFloat(data[k+1].xyz);
-    float alpha=(1-w)/(w*params.x*h*h);
-    float gamma=w==1 ? 0 : params.y/h;
+    float alpha,gamma;
+    // @parameters
     vec3 lambda=iteration==0 ? vec3(0) : multipliers[slot].xyz;
-    if (row.w!=0) {
+    if (HAS_FOLDS && row.w!=0) {
         foldRow(row,params.z,alpha,lambda.x);
         multipliers[slot]=vec4(lambda,0);
         return;
@@ -181,7 +186,7 @@ void constrain(uint i, uint iteration) {
     vec4 q=vec4(0,0,0,1);
     mat3 invI=mat3(0);
     uint p=7*(env*bodies+row.z), r=base+3*total+6*row.z;
-    if (row.z!=0xffffffffu) {
+    if (HAS_RIGID && row.z!=0xffffffffu) {
         uint rb=rigidBase+9*row.z;
         massInv=model[rb].w;
         mobility=massInv;
@@ -205,15 +210,20 @@ void constrain(uint i, uint iteration) {
         mobility+=a*a*mobilityOf(b.x);
     }
     if (mobility==0) return;
-    mat3 S=mat3(0,arm.z,-arm.y,-arm.z,0,arm.x,arm.y,-arm.x,0);
-    mat3 H=mat3(mobility+alpha/(1+gamma))+S*invI*transpose(S);
-    vec3 impulse=-inverse(H)*((error+gamma*delta+alpha*lambda)/(1+gamma));
+    vec3 impulse;
+    if (!HAS_RIGID || row.z==0xffffffffu) {
+        // @point
+    } else {
+        mat3 S=mat3(0,arm.z,-arm.y,-arm.z,0,arm.x,arm.y,-arm.x,0);
+        mat3 rotational=S*invI*transpose(S);
+        // @rigid
+    }
     multipliers[slot]=vec4(lambda+impulse,0);
     for (uint j=0; j<row.y; ++j) {
         uvec2 b=data[row.x+j].xy;
         put(b.x,point(b.x)+mobilityOf(b.x)*uintBitsToFloat(b.y)*impulse);
     }
-    if (massInv>0) {
+    if (HAS_RIGID && massInv>0) {
         vec3 angle=-invI*cross(arm,impulse);
         q=normalize(product(vec4(.5*angle,1),q));
         vec3 origin=center-massInv*impulse-rotate(q,offset);
@@ -256,12 +266,6 @@ void main() {
         }
         return;
     }
-    if (mode>=5) {
-        uvec2 bucket=data[data[1].x+(mode-5)].xy;
-        uint j=gl_WorkGroupID.y+gl_NumWorkGroups.y*gl_WorkGroupID.z;
-        if (j<bucket.y) solve(data[bucket.x+j].x,lane);
-        return;
-    }
     // Project attachments after the implicit elastic update. Rows may share
     // controls, so use deterministic Gauss-Seidel order within an environment.
     if (lane==0) {
@@ -272,3 +276,4 @@ void main() {
     for (uint i=lane; i<count; i+=64)
         state[base+3*i+2].xyz+=(point(i)-previous(i))/h;
 }
+#endif

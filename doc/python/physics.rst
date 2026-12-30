@@ -172,23 +172,85 @@ In a draw loop record ``world.record(frame, dt, substeps=4)`` followed by
 ``B.duu``, ``B.duv`` and ``B.dvv`` have the same interface. NumPy arrays
 and tensor expressions work directly. Supply ``device=device`` for GPU tensors.
 
-Material fitting
-~~~~~~~~~~~~~~~~
+Material laws and differentiation
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Membrane moduli are in N/m, bending rigidity in N m, density in kg/m²
 and damping in seconds. ``grain_angle`` rotates the warp from the u tangent
 in radians. An isotropic ``ElasticMaterial`` uses plane stress and converts
 volume density to area density with the shell thickness.
 
-The world integrates Green strain and changes of curvature using 4 × 4
-Gauss quadrature per nonempty span. For a differentiable energy, pass
-a float32 control expression to ``model.fabric_energy(cloth, x)`` or use
-``model.fabric_strain(cloth, x)`` to build a custom energy from the
-quadrature areas, strains and curvatures. Run ``python inverse_fabric.py``
-with NumPy to recover warp stiffness from a strip tensile test.
-Differentiation applies to the energy. The stateful AVBD trajectory,
-contacts and pins are outside this graph. Functional ``step_state`` and
-``coupled_step`` do not support spline shells or weighted constraints.
+The solver uses 4 × 4 Gauss quadrature per nonempty span. The default law
+combines Green strain and changes of curvature. To declare a different
+law, supply a scalar tensor expression for the energy **per unit rest
+area** before compiling the world. This example stiffens the warp at
+large strains and makes the weft twice as resistant to bending.
+
+.. code-block:: python
+
+   def density(s, m):
+       warp2 = s.warp * s.warp
+       stretch = m.warp * (warp2 + 4 * warp2 * warp2) + m.weft * s.weft * s.weft
+       bend = m.bending * (s.kuu * s.kuu + 2 * s.kuv * s.kuv + 2 * s.kvv * s.kvv)
+       return .5 * (stretch + m.shear * s.shear * s.shear + bend)
+
+   model.set_fabric_energy(cloth, density)
+   world = model.compile(device)
+
+The callback runs once to build the graph. Use pointwise float32 tensor
+operations on its arguments and numerical constants. The solver supplies
+the area and damping terms. The default ``FabricTangent.GAUSS_NEWTON``
+linearises the strain and curvature for each control update.
+``FabricTangent.EXACT`` also differentiates the geometric terms. The block
+solve shifts indefinite tangents to keep the update positive definite.
+
+``world.set_fabric_material(cloth, material)`` updates the moduli and
+damping for every instance, including after a reset. Supply one
+``FabricMaterial`` or a list of ``model.fabric_point_count(cloth)`` entries
+in quadrature order (u varies fastest). Keep density and grain angle
+unchanged because they determine mass and the reference basis.
+This updates the compiled world. ``model.fabric_energy(cloth, x)`` evaluates
+the declared law with the model's original coefficients and a float32
+``(controls, 3)`` position expression. ``model.fabric_strain(cloth, x)``
+exposes the quadrature data. Run ``python inverse_fabric.py`` with NumPy
+to recover warp stiffness from a strip tensile test.
+
+Differentiable trajectories
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+For a model containing only spline panels, ``fabric_step`` builds a
+functional substep from the same material, block solve and constraint
+equations. It supports weighted pins, point constraints and seams.
+Positions and velocities have shape ``(controls, batch, 3)``. Choose the
+same timestep per substep and iteration count as the world for comparisons.
+``step_state(state, None, dt)`` uses one sweep and the declared coefficients.
+
+.. code-block:: python
+
+   from hotfish import tensor
+
+   state = model.state_inputs()
+   acceleration = tensor.input("a", state.deformable_position.shape)
+   coefficients = tensor.input("coefficients", (6,))
+   next_state = model.fabric_step(state, .01, iterations=1,
+                                  material=coefficients, acceleration=acceleration)
+   rollout = tensor.compile_rollout(device, state, acceleration, next_state,
+                                    parameters=[coefficients], checkpoint_interval=4)
+
+Material columns are warp, weft, shear, bending, damping and coupling.
+The field can be uniform ``(6,)``, spatial ``(points, 6)`` or batched
+``(points, batch, 6)``. Points are concatenated in panel declaration order.
+Optional ``weights`` and ``targets`` use shapes ``(rows,)`` and ``(rows, 3)``
+in constraint declaration order, shared across instances. Gradients for
+pin strength apply between the released and fixed endpoints.
+
+Use ``World`` for automatic collision detection and two-way rigid coupling.
+The functional graph accepts externally computed ``position_correction``
+and ``velocity_impulse`` fields in control coordinates, in metres and m/s,
+respectively. They have the same shape as positions. The graph does not
+differentiate the stateful collision search or recorded world commands.
+For large panels, compile once and reuse the step or rollout. Each extra
+sweep expands the functional graph.
 
 
 Soft solids

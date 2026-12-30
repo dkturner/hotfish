@@ -12,8 +12,8 @@
 #include "common.hpp"
 
 extern "C" {
-extern uint8_t physics_fabric_comp_spv_data[], spline_sample_comp_spv_data[];
-extern unsigned physics_fabric_comp_spv_size, spline_sample_comp_spv_size;
+extern uint8_t spline_sample_comp_spv_data[];
+extern unsigned spline_sample_comp_spv_size;
 }
 
 namespace hotfish::physics {
@@ -36,6 +36,14 @@ BufferRegion store(ResourceGroup& group, const std::vector<T>& data, bool shared
     auto* buffer = group.allocateBuffer(bytes, Flag::Storage | (shared ? Flag::Shared : Flag::Writable));
     if (!data.empty()) buffer->setData(0, data.begin(), data.end());
     return {buffer, 0, bytes};
+}
+
+void validateMaterial(const FabricMaterial& m) {
+    for (auto x : {m.areaDensity, m.warpStiffness, m.weftStiffness, m.shearStiffness, m.bendingStiffness, m.damping})
+        if (!(x >= 0 && std::isfinite(x))) throw std::invalid_argument("invalid fabric coefficient");
+    if (m.areaDensity == 0 || !std::isfinite(m.grainAngle) || !std::isfinite(m.coupling) ||
+        m.coupling * m.coupling > m.warpStiffness * m.weftStiffness)
+        throw std::invalid_argument("invalid density, grain angle or membrane coupling");
 }
 
 // Four Gauss points integrate products of cubic basis functions on each span.
@@ -92,11 +100,7 @@ detail::Panel::Panel(Surface patch, FabricMaterial material, uint32_t start, Con
       resolution(sampling),
       areas(surface.controlPoints().size()) {
     const auto& m = fabric;
-    for (auto x : {m.areaDensity, m.warpStiffness, m.weftStiffness, m.shearStiffness, m.bendingStiffness, m.damping})
-        if (!(x >= 0 && std::isfinite(x))) throw std::invalid_argument("invalid fabric coefficient");
-    if (m.areaDensity == 0 || !std::isfinite(m.grainAngle) || !std::isfinite(m.coupling) ||
-        m.coupling * m.coupling > m.warpStiffness * m.weftStiffness)
-        throw std::invalid_argument("invalid density, grain angle or membrane coupling");
+    validateMaterial(m);
     auto size = surface.shape(), degree = surface.degree();
     for (int axis = 0; axis < 2; ++axis) {
         const auto& k = axis ? surface.knotsV() : surface.knotsU();
@@ -154,7 +158,7 @@ Constraint detail::FabricModel::add(std::vector<Anchor> rows) {
 detail::FabricPass::FabricPass(ResourceGroup& group, const FabricModel& fabric, SoftTopology& topology, uint32_t batch,
                                bool collision)
     : realCount(size32(topology.vertices.size())) {
-    Words samples, data(2);
+    Words samples, data(2), field;
     std::vector<Words> incident(realCount), transfer(realCount);
     std::array<Words, 16> colors;
     for (const auto& [id, p] : fabric.panels) {
@@ -164,12 +168,15 @@ detail::FabricPass::FabricPass(ResourceGroup& group, const FabricModel& fabric, 
         const auto [du, dv] = p.surface.degree();
         for (Index i = 0; i < cp.size(); ++i)
             colors[(i % nu) % (du + 1) + (du + 1) * ((i / nu) % (dv + 1))].push_back({p.first + i});
+        auto law = size32(fields.size());
+        fields.emplace(id, Field{{size32(field.size() / 2), size32(p.quadrature.size())}, m});
         for (const auto& q : p.quadrature) {
             const Index at = size32(data.size());
             data.push_back({bits(q.area), bits(q.curvature[0]), bits(q.curvature[1]), bits(q.curvature[2])});
-            data.push_back(
+            data.push_back({size32(field.size()), law, size32(q.basis.size())});
+            field.push_back(
                 {bits(m.warpStiffness), bits(m.weftStiffness), bits(m.shearStiffness), bits(m.bendingStiffness)});
-            data.push_back({bits(m.damping), bits(m.coupling), size32(q.basis.size())});
+            field.push_back({bits(m.damping), bits(m.coupling)});
             for (auto w : q.basis) {
                 auto i = p.first + w.index;
                 incident[i].push_back({at, size32(data.size())});
@@ -258,7 +265,30 @@ detail::FabricPass::FabricPass(ResourceGroup& group, const FabricModel& fabric, 
     weights = store(group, weight, true);
     size_t bytes = std::max<size_t>(1, size32(size_t(batch) * rowCount)) * sizeof(Word);
     multipliers = {group.allocateBuffer(bytes, Flag::Storage | Flag::Writable), 0, bytes};
-    pipeline = group.addComputePipeline(Shader(physics_fabric_comp_spv_data, physics_fabric_comp_spv_size), 10, 32);
+    coefficients = store(group, field, true);
+    auto shader = Shader::compile(elementShader(fabric, false), ShaderType::compute);
+    pipeline = group.addComputePipeline(shader, 11, 32);
+    if (!colorSizes.empty()) {
+        auto blocks = Shader::compile(elementShader(fabric, true), ShaderType::compute);
+        elastic = group.addComputePipeline(blocks, 11, 32);
+    }
+}
+
+void detail::FabricPass::update(uint32_t body, std::span<const FabricMaterial> field) {
+    const auto& [range, rest] = fields.at(body);
+    if (field.size() != 1 && field.size() != range.count)
+        throw std::invalid_argument("expected one material or one per quadrature point");
+    Words words;
+    for (uint32_t i = 0; i < range.count; ++i) {
+        const auto& m = field[field.size() == 1 ? 0 : i];
+        validateMaterial(m);
+        if (rest.areaDensity != m.areaDensity || rest.grainAngle != m.grainAngle)
+            throw std::invalid_argument("density and grain angle require rebuilding the rest geometry");
+        words.push_back(
+            {bits(m.warpStiffness), bits(m.weftStiffness), bits(m.shearStiffness), bits(m.bendingStiffness)});
+        words.push_back({bits(m.damping), bits(m.coupling)});
+    }
+    coefficients.buffer->setData(2 * sizeof(Word) * range.first, words.begin(), words.end());
 }
 
 struct SampledSurface::Impl {

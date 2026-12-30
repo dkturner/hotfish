@@ -154,6 +154,7 @@ Implement shared functionality in the public C++ SDK under `include/hotfish/` an
 | Feature | Public C++ headers |
 | --- | --- |
 | Camera matrices, quaternions, spline interpolation and weighted pins | `linalg.hpp`, `geometry.hpp`, `physics.hpp` |
+| [Tensor material laws and differentiable spline steps](devnotes/fabric-elements.md) | `tensor.hpp`, `physics.hpp` |
 | Tetrahedral meshes and embedded surfaces | `physics.hpp` |
 | Ordered state updates, reverse mode and checkpointed rollouts | `tensor.hpp`, `rollout.hpp` |
 | Vertex blocks, surface contact, projection and rods | `vertex.hpp`, `surface.hpp` |

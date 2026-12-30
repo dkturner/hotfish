@@ -18,7 +18,16 @@ struct QuadraturePoint {
     std::vector<Surface::Weight> basis;
 };
 
+struct Energy {
+    std::vector<tensor::Expr> inputs;
+    tensor::Expr density{0};
+    FabricTangent tangent;
+    explicit Energy(const FabricLaw& law = {}, FabricTangent tangent = FabricTangent::GaussNewton);
+    tensor::Expr evaluate(const FabricStrain&, const FabricMaterial&) const;
+};
+
 struct Panel {
+    Energy energy;
     Surface surface;
     FabricMaterial fabric;
     uint32_t first;
@@ -47,13 +56,27 @@ struct FabricModel {
     Constraint add(std::vector<Anchor> rows);
 };
 
+StateExpressions::Deformable fabricStep(const FabricModel&, const SoftTopology&, Vec3 gravity,
+                                        const StateExpressions::Deformable&, float dt, uint32_t iterations,
+                                        const FabricInputs&);
+std::string elementShader(const FabricModel&, bool elastic);
+
 struct FabricPass {
     struct Range {
         uint32_t first, count;
     };
     std::vector<Range> ranges;
+    struct Field {
+        Range points;
+        FabricMaterial rest;
+    };
+    std::map<uint32_t, Field> fields;
+    BufferRegion coefficients;
+    void update(uint32_t body, std::span<const FabricMaterial> field);
+
     std::vector<uint32_t> colorSizes;
     ComputePipeline* pipeline;
+    ComputePipeline* elastic = nullptr;
     BufferRegion data, targets, weights, multipliers;
     uint32_t realCount, rowCount;
     FabricPass(ResourceGroup& resources, const FabricModel& model, SoftTopology& topology, uint32_t batch,

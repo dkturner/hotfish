@@ -67,6 +67,17 @@ void bindFabric(py::module_& module, py::class_<Model>& model, py::class_<World>
         .def_readonly("damping", &F::damping)
         .def_readonly("grain_angle", &F::grainAngle)
         .def_readonly("coupling", &F::coupling);
+    using C = FabricCoefficients;
+    py::class_<C>(module, "FabricCoefficients", "Symbolic material coefficients at a quadrature point.")
+        .def_readonly("warp", &C::warp)
+        .def_readonly("weft", &C::weft)
+        .def_readonly("shear", &C::shear)
+        .def_readonly("bending", &C::bending)
+        .def_readonly("damping", &C::damping)
+        .def_readonly("coupling", &C::coupling);
+    py::enum_<FabricTangent>(module, "FabricTangent")
+        .value("GAUSS_NEWTON", FabricTangent::GaussNewton)
+        .value("EXACT", FabricTangent::Exact);
     using S = FabricStrain;
     py::class_<S>(module, "FabricStrain", "Symbolic quadrature data for custom material energies.")
         .def_readonly("area", &S::area)
@@ -96,6 +107,10 @@ void bindFabric(py::module_& module, py::class_<Model>& model, py::class_<World>
             "Simulate spline controls. Collision resolution counts intervals per axis.")
         .def("panel", &Model::panel, "body"_a, py::return_value_policy::copy)
         .def("fabric_strain", &Model::fabricStrain, "body"_a, "positions"_a)
+        .def("set_fabric_energy", &Model::setFabricEnergy,
+             "Build a scalar energy density law(strain, coefficients) once for this panel.", "body"_a, "law"_a,
+             "tangent"_a = FabricTangent::GaussNewton)
+        .def("fabric_point_count", &Model::fabricPointCount, "body"_a)
         .def("fabric_energy", &Model::fabricEnergy, "body"_a, "positions"_a)
         .def(
             "pin_vertices",
@@ -178,6 +193,14 @@ void bindFabric(py::module_& module, py::class_<Model>& model, py::class_<World>
     world
         .def("sample_surface", &World::sampleSurface, "body"_a, "resolution"_a, "instance"_a = 0,
              py::keep_alive<0, 1>())
+        .def(
+            "set_fabric_material",
+            [](World& w, DeformableBody b, const F& material) { w.setFabricMaterial(b, std::span(&material, 1)); },
+            "Update stiffness and damping without recompiling the world.", "body"_a, "material"_a)
+        .def(
+            "set_fabric_material",
+            [](World& w, DeformableBody b, const std::vector<F>& field) { w.setFabricMaterial(b, field); },
+            "Supply one material per quadrature point in v-major order.", "body"_a, "field"_a)
         .def(
             "set_constraint_weights", [](World& w, Constraint c, Values values) { w.setConstraintWeights(c, values); },
             "constraint"_a, "weights"_a)
