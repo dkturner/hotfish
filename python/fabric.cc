@@ -110,6 +110,9 @@ void bindFabric(py::module_& module, py::class_<Model>& model, py::class_<World>
         .def("set_fabric_energy", &Model::setFabricEnergy,
              "Build a scalar energy density law(strain, coefficients) once for this panel.", "body"_a, "law"_a,
              "tangent"_a = FabricTangent::GaussNewton)
+        .def("fabric_masses", &Model::fabricMasses, "body"_a, "Lumped panel control masses in kg before pinning.")
+        .def("fabric_blocks", &Model::fabricBlocks, "body"_a, "positions"_a, "previous"_a, "dt"_a,
+             "Elastic and damping blocks scaled by dt squared for panel-local (controls, 3) positions.")
         .def("fabric_point_count", &Model::fabricPointCount, "body"_a)
         .def("fabric_energy", &Model::fabricEnergy, "body"_a, "positions"_a)
         .def(

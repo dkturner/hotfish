@@ -275,12 +275,12 @@ struct Support {
     std::vector<Color> colors;
     List coefficients;
     bool hasField;
-    Support(const Panel& p, uint32_t offset, const std::optional<Expr>& field)
+    Support(const Panel& p, uint32_t offset, const std::optional<Expr>& field, bool panelLocal = false)
         : kernel(element(p.energy)),
-          first(p.first),
+          first(panelLocal ? 0 : p.first),
           points(p.quadrature.size()),
           width(p.quadrature.front().basis.size()),
-          colors(width),
+          colors(panelLocal ? 0 : width),
           hasField(field.has_value()) {
         auto degree = p.surface.degree();
         for (const auto& q : p.quadrature) {
@@ -292,6 +292,7 @@ struct Support {
                 auto c = (w.index % nu) % (degree[0] + 1) + (degree[0] + 1) * ((w.index / nu) % (degree[1] + 1));
                 auto components = {w.du, w.dv, w.duu, w.duv, w.dvv};
                 weights.insert(weights.end(), components);
+                if (panelLocal) continue;
                 colors[c].ids.push_back(w.index + first);
                 colors[c].weights.insert(colors[c].weights.end(), components);
             }
@@ -464,6 +465,30 @@ struct Projection {
     }
 };
 }  // namespace
+
+VertexBlock fabricBlocks(const Panel& panel, Expr x, Expr previous, float dt) {
+    // All incidences see the same iterate, including those on shared seams.
+    Support s(panel, 0, {}, true);
+    auto ids = constant({s.points, s.width}, s.indices);
+    auto basis = constant({s.points, s.width, 5}, s.weights);
+    auto values = materialize(gather(x, ids));
+    auto motion = materialize(values - gather(previous, ids));
+    List args;
+    for (uint32_t i = 0; i < 7; ++i) {
+        auto w = unsqueeze(select(basis, 2, i % 5), 2);
+        columns(args, unsqueeze(materialize(sum(w * (i < 5 ? values : motion), 1)), 1));
+    }
+    columns(args, basis);
+    columns(args, constant({s.points, 1, 4}, s.rest));
+    args.emplace_back(1.f);
+    args.emplace_back(dt);
+    args.insert(args.end(), s.coefficients.begin(), s.coefficients.end());
+    auto terms = materialize(stack(mapElements(s.kernel.inputs, s.kernel.outputs, args)));
+    auto n = x.shape()[0];
+    auto blocks = materialize(scatter_sum(ids, terms, n));
+    auto b = VertexBlock::unpack(reshape(blocks, {n, 3, 3}));
+    return {-b.force, b.hessian};
+}
 
 StateExpressions::Deformable fabricStep(const FabricModel& model, const SoftTopology& topology, Vec3 gravity,
                                         const StateExpressions::Deformable& state, float dt, uint32_t iterations,

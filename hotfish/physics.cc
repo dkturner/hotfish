@@ -1258,6 +1258,23 @@ StateExpressions::Deformable Model::fabricStep(const StateExpressions::Deformabl
     return detail::fabricStep(impl->fabric, impl->topology, impl->gravity, state, dt, iterations, inputs);
 }
 
+std::vector<float> Model::fabricMasses(DeformableBody body) const {
+    const auto& p = impl->fabric.panels.at(Index(body));
+    auto masses = p.areas;
+    for (auto& m : masses) m *= p.fabric.areaDensity;
+    return masses;
+}
+
+VertexBlock Model::fabricBlocks(DeformableBody body, tensor::Expr positions, tensor::Expr previous, float dt) const {
+    checkPositive(dt, "fabric timestep");
+    const auto& p = impl->fabric.panels.at(Index(body));
+    const tensor::Shape shape{indexOf(p.areas.size()), 3};
+    for (auto& x : {positions, previous})
+        if (x.shape() != shape || x.dtype() != DType::float32)
+            throw std::invalid_argument("expected float32 (controls, 3) panel positions");
+    return detail::fabricBlocks(p, positions, previous, dt);
+}
+
 uint32_t Model::fabricPointCount(DeformableBody body) const {
     return indexOf(impl->fabric.panels.at(Index(body)).quadrature.size());
 }

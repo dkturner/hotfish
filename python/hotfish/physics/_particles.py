@@ -36,7 +36,7 @@ class ParticleQuery(_ParticleQuery):
         self.graph, self.collider = graph, collider
 
     def sum(self, term, *inputs):
-        """Sum term(pairs, *inputs) inside the radius, with exact overflow recovery."""
+        """Sum ``term(pairs, *inputs)`` inside the radius, with exact overflow recovery."""
         return self._sum(self.graph, term, *inputs)
 
 
@@ -56,7 +56,7 @@ class ParticleRigidQuery:
         return self._query.read()
 
     def couple(self, law, *fields, out=None):
-        """Apply law(contact, *particle_fields) and return exact ParticleLoads expressions."""
+        """Apply ``law(contact, *particle_fields)`` and return exact ParticleLoads expressions."""
         return self._query._couple(self.graph, law, out, *fields)
 
     def sum(self, law, *fields):

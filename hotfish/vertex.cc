@@ -112,10 +112,23 @@ Expr floorContact(VertexBlock block, Expr position, Expr previous, float height,
         stack(std::array{col(previous, 0) + sx * slide, col(previous, 1) + sy * slide, full(lift.shape(), height)}), p);
 }
 
-Expr boundDisplacement(Expr ref, Expr candidate, Expr distances, float fraction, float margin) {
+static Expr safeFraction(Expr step, Expr distances, float fraction, float margin) {
     if (!(fraction >= 0 && fraction < .5f && margin >= 0))
         throw std::invalid_argument("expected a fraction in [0, 0.5) and a nonnegative margin");
-    auto step = candidate - ref, bound = fraction * maximum(0.f, sqrt(distances) - margin);
-    return ref + row(minimum(1.f, bound / maximum(norm(step, 1), 1e-20f))) * step;
+    auto bound = fraction * maximum(0.f, sqrt(distances) - margin);
+    return minimum(1.f, bound / maximum(norm(step, 1), 1e-20f));
+}
+
+Expr boundDisplacement(Expr ref, Expr candidate, Expr distances, float fraction, float margin) {
+    auto step = candidate - ref;
+    return ref + row(safeFraction(step, distances, fraction, margin)) * step;
+}
+
+Expr boundDisplacement(Expr ref, Expr candidate, Expr distances, Expr groups, float fraction, float margin) {
+    auto step = candidate - ref;
+    auto alpha = safeFraction(step, distances, fraction, margin);
+    if (groups.shape().size() != 1 || groups.shape() != alpha.shape())
+        throw std::invalid_argument("expected one displacement group per control");
+    return ref + row(scatter_min(groups, alpha, groups.shape()[0])[groups]) * step;
 }
 }  // namespace hotfish::physics

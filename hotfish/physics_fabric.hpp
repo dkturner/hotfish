@@ -56,6 +56,7 @@ struct FabricModel {
     Constraint add(std::vector<Anchor> rows);
 };
 
+VertexBlock fabricBlocks(const Panel&, tensor::Expr, tensor::Expr, float);
 StateExpressions::Deformable fabricStep(const FabricModel&, const SoftTopology&, Vec3 gravity,
                                         const StateExpressions::Deformable&, float dt, uint32_t iterations,
                                         const FabricInputs&);

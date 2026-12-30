@@ -772,7 +772,7 @@ The `cloth` sample drops a mass–spring sheet onto a walking, skinned Blender c
 
 Build with `cmake --build build --target cloth`, then run `./cloth` from `build/samples` so it can find both `basic-male-cc.blend` and `basic-male-collision.sdf`. The [Python lesson](https://dkturner.github.io/hotfish/tutorial/#cloth) walks through the same simulation.
 
-The C++ `cloth_belt` sample and [its Python counterpart](samples/cloth_belt.py) drape a poncho over the same character. Two quadratic B-spline panels share shoulder controls, with soft pins that follow the walk and taper towards the sleeves. A temporary grip holds a loose reef knot for 0.32 seconds, pulls the tips apart, then releases the entire rope at 1.10 seconds as the walk begins. The contact solver samples the spline surfaces alongside the Cosserat strand and transfers forces back to the fabric controls. Drag with the middle mouse button to orbit.
+The C++ `cloth_belt` sample and [its Python counterpart](samples/cloth_belt.py) drape a poncho over the same character. Two flat quadratic B-spline patterns meet at smooth shoulder seams. Weighted attachments follow the neck and upper arms, tapering towards the sleeves. A temporary grip holds a loose reef knot for 0.32 seconds, pulls the tips apart, then releases the entire rope at 1.10 seconds as the walk begins. Each sweep combines elastic forces, contact with the Cosserat strand and the moving character, and the inertia of each fabric control. Drag with the middle mouse button to orbit.
 
 ```sh
 cmake --build build --target cloth_belt
@@ -780,7 +780,7 @@ cmake --build build --target cloth_belt
 ./build/samples/cloth_belt --headless --frames 150
 ```
 
-The headless run reports end separation, mean belt height and the number of cloth–rope contacts. Both versions use six simulation steps per frame when a frame count is specified.
+The headless run reports end separation, mean belt height and the number of cloth–rope contacts. Both versions use six simulation steps per frame when a frame count is specified. Run `python samples/benchmark_poncho.py` with NumPy to compare the control, collision and render grids. The [physics guide](doc/python/physics.rst) describes the material, solver and accuracy measurements.
 
 ### Drive mesh attributes from tensors
 

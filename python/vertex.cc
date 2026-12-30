@@ -35,7 +35,11 @@ void bindVertex(py::module_& m) {
     m.def("local_block", &localBlock, "Differentiate independent per-row energies.", "energy"_a, "position"_a);
     m.def("spring_block", &springBlock, "separation"_a, "old_separation"_a, "material"_a, "dt"_a);
     m.def("floor_contact", &floorContact, "block"_a, "position"_a, "previous"_a, "height"_a, "friction"_a);
-    m.def("bound_displacement", &boundDisplacement, "reference"_a, "candidate"_a, "squared_distances"_a, py::kw_only(),
-          "fraction"_a = .45f, "margin"_a = 2e-6f);
+    using tensor::Expr;
+    m.def("bound_displacement", py::overload_cast<Expr, Expr, Expr, float, float>(&boundDisplacement),
+          "reference"_a, "candidate"_a, "squared_distances"_a, py::kw_only(), "fraction"_a = .45f, "margin"_a = 2e-6f);
+    m.def("bound_displacement", py::overload_cast<Expr, Expr, Expr, Expr, float, float>(&boundDisplacement),
+          "Advance controls in each group by the same safe fraction.", "reference"_a, "candidate"_a,
+          "squared_distances"_a, py::kw_only(), "groups"_a, "fraction"_a = .45f, "margin"_a = 2e-6f);
 }
 }  // namespace hotfish::python

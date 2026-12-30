@@ -197,9 +197,10 @@ def main():
          "Run python cosserat_rods.py to tighten an overhand knot. Drag to orbit.\n"
          "Run python inverse_rods.py --implicit to fit a cantilever's bending stiffness.\n"
          "Omit --implicit to differentiate a fixed number of solver sweeps."),
-        ("cloth-belt", ("cloth_belt.py", "cloth_dat.py", "cosserat_rods.py",
+        ("cloth-belt", ("cloth_belt.py", "benchmark_poncho.py", "cloth_dat.py", "cosserat_rods.py",
                         "basic-male-cc.blend", "basic-male-collision.sdf"),
          "Run python cloth_belt.py to cinch a rope belt around a B-spline poncho. Drag to orbit.\n"
+         "With NumPy, run python benchmark_poncho.py to compare resolutions.\n"
          "Run python cloth_dat.py to drape a sheet over the character, or add --stage fold\n"
          "to see the sheet fold onto itself. Compare --mode planar and --mode isotropic."),
     ):
@@ -207,7 +208,7 @@ def main():
         setup = "Install Hotfish 1.4 or later and run from the extracted folder."
         if name == "cloth-belt":
             sources.extend(CLOTH_TUTORIAL)
-            setup = "Use a Hotfish build with physics.Model.fabric_step and run from the extracted folder."
+            setup = "Use a Hotfish build with physics.Model.fabric_blocks and run from the extracted folder."
         package_archive(f"hotfish-{name}.zip", sources, setup + "\n\n" + instructions + "\n", check=check)
 
     field = samples / "neural_field"

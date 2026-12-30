@@ -215,6 +215,16 @@ the declared law with the model's original coefficients and a float32
 exposes the quadrature data. Run ``python inverse_fabric.py`` with NumPy
 to recover warp stiffness from a strip tensile test.
 
+For a custom coupled solve, call ``model.fabric_blocks(cloth, x, previous, dt)``
+at the current iterate. Both inputs are panel-local float32 arrays of shape
+``(controls, 3)``. Keep ``previous`` fixed at the start of the substep.
+The returned ``VertexBlock`` contains the negative gradient and symmetric
+diagonal Hessian blocks of the panel law, including strain damping and
+the factor ``dt**2``. The declared tangent controls the Hessian approximation.
+Supply inertia, pins and contacts separately. ``model.fabric_masses(cloth)``
+returns the lumped rest masses in kg before pinning. The matching C++ calls
+are ``Model::fabricBlocks`` and ``Model::fabricMasses``.
+
 Differentiable trajectories
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -1506,17 +1516,35 @@ separation, mean belt height and cloth–rope contact count at each stage.
    python samples/cloth_belt.py
    python samples/cloth_belt.py --headless --frames 150
 
-Two quadratic B-spline panels share control points along the shoulders.
-Their inner edges form the neck opening. Weighted pins follow the walk,
-with the strongest attachment at the sides of the collar and a gradual
-falloff towards the sleeves. The hem hangs freely.
+Pattern and material
+~~~~~~~~~~~~~~~~~~~~
 
-The sample calls `Model.fabric_step` and averages the two predictions at
-shared controls. For contact it evaluates each spline on a grid of 25 by
-33 intervals and triangulates the resulting points. Both panels use the
-same collision vertices along the stitched portions of the shoulders.
-A separate, finer sampling of the same controls supplies render positions
-and analytic normals. Changing render resolution leaves contact unchanged.
+The two flat quadratic patterns have flared hems and a neck cutout.
+The curved starting positions fit around the character and inside the
+loose belt. Only the flat patterns define the rest metric, bending and
+mass. Together they weigh 0.432 kg at 320 g/m².
+
+The illustrative woven fabric uses warp and weft stiffnesses of 600 and
+850 N/m. At 2% Green strain the corresponding second Piola resultants
+are 12 and 17 N/m. A shear of 0.1 gives 10.5 N/m. Unit-square strip
+tests check these loads against the integrated forces. Bending rigidity
+is 0.00045 N m and the membrane damping time is 5 ms. These values
+describe a synthetic material. For a particular textile, fit the
+coefficients to measured strip, shear and bending tests.
+
+The panels share shoulder controls outside the neckline. The adjacent
+rows have matching knot spacing. Projecting each triple of controls
+onto ``a - 2*b + c = 0`` with inverse-mass weights matches the cross-seam
+derivatives. Each spring target is bound in the local frame of the neck
+or upper arm and transformed by the animated bone pose each substep.
+The spring stiffness scales with the supported edge length and tapers
+towards the sleeves. The hem hangs freely.
+
+Coupled sweeps
+~~~~~~~~~~~~~~
+
+Contact uses a 25 by 33 interval grid per panel with shared shoulder
+samples. The render grid has 45 by 72 intervals and uses analytic normals.
 
 Combine the collision samples and rope vertices in one position tensor.
 Offset the rod indices by the number of distinct samples. The same index
@@ -1534,15 +1562,25 @@ handles cloth self-contact, strand self-contact and contact between them.
 The cloth rows of `index.blocks` contain forces and local stiffness blocks
 scaled by the squared time step. The transpose of the spline basis returns
 sample forces to the controls. The same weights distribute stiffness by
-summing the rows of the coupled matrix into diagonal blocks. Divide by
-the effective contact mass, unpack with `VertexBlock.unpack` and add an
-`inertia_block` targeting the spline prediction. The rod solver consumes
-its own rows directly in `position_sweep`.
+summing the rows of the coupled matrix into diagonal blocks. Add the
+two panels' elastic blocks, spring blocks and contact blocks at each
+shared control. Sum both panels' mass contributions there as well.
+Normalize each block by that control's mass before combining it with
+the inertia block. The rod solver consumes its rows in ``position_sweep``.
+
+Each 1/360 s substep starts with inertial transport. Gravity enters the
+force balance. Linear air resistance of 0.8 N s/m³ acts per unit area.
+Three sweeps re-evaluate the elastic blocks, contact and Coulomb friction,
+update the strand, and project against the moving character. The simultaneous
+control solve uses a relaxation factor of 0.35. The previous position and
+inertial target stay fixed until the last sweep.
 
 The sample uses isotropic motion bounds. Each control takes the tightest
 bound of all samples it influences. Since the spline weights are nonnegative
 and sum to one, the updated samples stay within their own bounds. The
 sample recomputes collision positions after every control update.
+The ``groups`` argument of ``bound_displacement`` advances each seam
+triple by its smallest safe fraction, preserving tangent continuity.
 
 `SurfaceProjection` queries the moving character at the cloth triangles
 and rope segments. Transfer the cloth displacement and velocity change
@@ -1550,6 +1588,101 @@ back with the transpose basis, weighting by the rest area at each sample
 and dividing by the accumulated area at each control. Transferring just
 these changes preserves folds in regions without contact. The character
 follows the prescribed animation and receives no reaction.
+
+Checking accuracy and cost
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+With NumPy installed, run the short comparison or extend it into the walk.
+
+.. code-block:: console
+
+   python samples/benchmark_poncho.py
+   python samples/benchmark_poncho.py --frames 90
+
+Each case runs in a fresh process. Knot insertion preserves the initial
+surface and the flat patterns. The final positions are compared at the
+same 61 by 89 parameter samples on each panel. RMS is the root mean
+square distance to the indicated comparison case. Depth measures the
+largest sampled penetration into any animated bone grid. Deficit also
+counts encroachment into the 16 mm clearance. The seam columns report
+the maximum gap and angle between cross-seam derivatives. These checks
+sample one instant and cannot exclude intersections between samples.
+
+Timing includes six substeps, evaluating the display vertices and normals,
+submission and waiting. It excludes initialisation, the first frame,
+rasterisation and diagnostic readback. RSS is peak process memory in MiB
+where available. A discrete GPU's dedicated memory is outside this measure.
+
+One 90-frame run with the Debug build on an RTX 4090 gave the following
+medians over 89 warm frames. The repeat used the default settings in a
+separate process. The render case increased the display grid to 90 by 144.
+The last three cases used a 40 by 56 collision grid.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Case
+     - Controls
+     - Contact samples
+     - ms/frame
+     - RSS (MiB)
+     - Clearance deficit (mm)
+     - RMS (mm) and reference
+   * - Default
+     - 806
+     - 1,756
+     - 62.8
+     - 619
+     - 2.68
+     - 156.4 vs contact
+   * - Repeat
+     - 806
+     - 1,756
+     - 58.6
+     - 589
+     - 2.80
+     - 45.0 vs default
+   * - Render
+     - 806
+     - 1,756
+     - 61.6
+     - 628
+     - 2.22
+     - 31.5 vs default
+   * - Contact
+     - 806
+     - 4,656
+     - 91.3
+     - 619
+     - 0.66
+     - 59.4 vs fine
+   * - Medium
+     - 2,928
+     - 4,656
+     - 92.8
+     - 627
+     - 0.92
+     - 38.0 vs fine
+   * - Fine
+     - 6,370
+     - 4,656
+     - 101.2
+     - 644
+     - 2.79
+     - Reference
+
+At frame 90 all cases had zero sampled body penetration, zero measured
+seam gap and a tangent mismatch below 0.001 degrees. Mass stayed at
+0.4315 kg. The collision grid still affects drape substantially. With
+the denser contact grid, refinement reduced the difference from the
+finest run, but the remaining difference was comparable to the
+identical-settings repeat. These results do not establish convergence.
+
+Parallel reductions can round differently between runs and small
+differences can accumulate through frictional contact. For a direct
+render-independence check, the spline tests evaluate both display grids
+from the same state, compare shared samples and check that every control
+is unchanged.
 
 Differentiating rod and cloth sweeps
 ------------------------------------

@@ -59,6 +59,7 @@ set(FILES_TO_COPY
     duck.blend
     cloth_dat.py
     cloth_belt.py
+    benchmark_poncho.py
     cosserat_rods.py
     inverse_rods.py
     robot_camera.py

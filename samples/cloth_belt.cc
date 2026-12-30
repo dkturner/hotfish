@@ -32,16 +32,16 @@ using namespace tensor;
 static_assert(sizeof(glm::vec3) == 3 * sizeof(float));
 constexpr double dt = 1. / 360, hold = .32, release = 1.10;
 constexpr uint32_t maxSteps = 8, stepsPerFrame = 6, sides = 12;
-constexpr float mass = .002f, radius = .009f;
+constexpr float radius = .009f;
 constexpr double pi = std::numbers::pi;
 constexpr glm::dvec3 center(.028, -.044, 0);
 
 struct Pattern {
-    std::vector<glm::vec3> rest, points, ropeRest;
+    std::vector<glm::vec3> seed, points, ropeRest;
     std::vector<SparseBasis> bases;
     std::vector<float> areas, controlAreas;
     std::vector<uint32_t> controls, samples;
-    std::vector<BSplineSurface> panels;
+    std::vector<BSplineSurface> panels, patterns;
     std::vector<uint32_t> mapping;
     std::vector<Face> faces;
     std::vector<cloth_demo::Edge> segments;
@@ -59,7 +59,7 @@ struct Pattern {
         auto flat = BSplineSurface::rectangle(1, 1, {width - 1, length - 1}, {2, 2});
         for (bool back : {false, true}) {
             auto start = mapping.size();
-            std::vector<BSplineSurface::Point> panel;
+            std::vector<BSplineSurface::Point> panel, pattern;
             for (uint32_t j = 0; j <= length; ++j) {
                 auto row = back ? length - j : j;
                 for (uint32_t i = 0; i <= width; ++i) {
@@ -76,18 +76,27 @@ struct Pattern {
                         double angle = (row - 18.) / (length - 18) * (pi / 2 - .66 * neck);
                         x = .30 * u;
                         depth = (.205 - .040 * std::abs(u)) * std::cos(angle);
+                        if (row == length - 1 && std::abs(u) >= .5)
+                            angle = pi / 2;  // Horizontal cross-seam tangent.
                         z = 1.48 + (.263 - .120 * std::abs(u)) * std::sin(angle);
                     }
                     if (back && j == 0 && std::abs(u) >= .5) {
                         mapping.push_back(mapping[start - width - 1 + i]);
                     } else {
-                        mapping.push_back(rest.size());
-                        rest.emplace_back(center + glm::dvec3(x, back ? depth : -depth, z));
+                        mapping.push_back(seed.size());
+                        seed.emplace_back(center + glm::dvec3(x, back ? depth : -depth, z));
                     }
-                    auto p = rest[mapping.back()];
+                    auto p = seed[mapping.back()];
                     panel.push_back({p.x, p.y, p.z});
+                    // Flat cutting pattern in metres with a flared hem and collar cutout.
+                    double halfWidth = .30 + .105 * std::max(0., 1 - row / 10.5);
+                    double y = .043 * std::min(row, 18u) + .061 * std::max(0., row - 18.);
+                    y -= .105 * std::max(0., 1 - 4 * u * u) * std::max(0., (row - 18.) / 5);
+                    y -= .043 * 18 + .061 * 5;  // The stitched edges meet at y=0.
+                    pattern.push_back({float(halfWidth * u), float(back ? -y : y), 0});
                 }
             }
+            patterns.emplace_back(std::move(pattern), flat.knotsU(), flat.knotsV(), flat.degree());
             panels.emplace_back(std::move(panel), flat.knotsU(), flat.knotsV(), flat.degree());
         }
     }
@@ -96,6 +105,7 @@ struct Pattern {
     void contactGrid() {
         constexpr uint32_t w = 25, h = 33;
         std::vector<uint32_t> grid;
+        std::vector<glm::vec3> rest;
         for (auto& panel : panels) {
             std::vector<std::array<float, 2>> uv;
             for (uint32_t j = 0; j <= h; ++j) {
@@ -111,6 +121,8 @@ struct Pattern {
                     } else {
                         grid.push_back(points.size());
                         points.push_back(point);
+                        auto flat = patterns[bases.size()].evaluate(u, v);
+                        rest.emplace_back(flat[0], flat[1], flat[2]);
                         uv.push_back({u, v});
                     }
                     if (i && j) {
@@ -125,13 +137,13 @@ struct Pattern {
         // Density cancels in the mass-weighted transfer of corrections.
         areas.resize(points.size());
         for (auto [a, b, c] : faces) {
-            auto share = glm::length(glm::cross(points[b] - points[a], points[c] - points[a])) / 6.f;
+            auto share = glm::length(glm::cross(rest[b] - rest[a], rest[c] - rest[a])) / 6.f;
             for (auto i : {a, b, c})
                 areas[i] += share;
         }
         // Collect the nonzero support of each sample for local motion bounds.
         uint32_t offset = 0, first = 0;
-        controlAreas.resize(rest.size());
+        controlAreas.resize(seed.size());
         for (auto& b : bases) {
             for (uint32_t j = 0; j < b.controlIndices().size(); ++j) {
                 auto weight = b.coefficients()[j];
@@ -201,7 +213,16 @@ struct Outfit {
     SurfaceIndex index;
     Strand rope;
     TensorView positions, velocity, projected, controlX;
-    Sequence solve, finish;
+    Sequence begin, sweep, project, finish;
+    struct Anchor {
+        const char* bone;
+        glm::vec4 local;
+        size_t joint = 0;
+    };
+    std::vector<Anchor> anchors;
+    TensorView pinTargets;
+    std::vector<Tensor> uploads;
+    std::optional<Program> copyTargets;
 
     Outfit(Device& device, const Pattern& p)
         : nc(p.points.size() - p.ropeRest.size()),
@@ -212,7 +233,8 @@ struct Outfit {
           positions(storage(device, {n, 3})),
           velocity(storage(device, {n, 3})),
           projected(storage(device, {n, 3})),
-          controlX(storage(device, {uint32_t(p.rest.size()), 3})) {
+          controlX(storage(device, {uint32_t(p.seed.size()), 3})),
+          pinTargets(storage(device, {2 * p.panels.front().shape()[0], 3})) {
         const auto start = storage(device, {nr, 3}), clock = storage(device, {1});
         const auto grip = storage(device, {nr, 3}), pull = storage(device, {nr, 3});
         std::vector<glm::vec3> controls(nr, glm::vec3(0)), offsets = controls;
@@ -242,27 +264,49 @@ struct Outfit {
         };
 
         physics::Model model;
-        physics::FabricMaterial material{.32f, 600, 850, 105, .00045f, .003f};
-        uint32_t k = p.rest.size();
-        std::vector<float> anchors, weights, counts(k);
-        for (auto i : p.mapping) ++counts[i];
-        // Taper the attachment towards the sleeves and neck. A light hold at
-        // each sleeve tip keeps the shoulder seam from rolling behind the arm.
+        // At 2% Green strain this cloth carries 12 N/m in warp and 17 N/m in weft.
+        physics::FabricMaterial material{.32f, 600, 850, 105, .00045f, .005f};
+        uint32_t k = p.seed.size(), w = p.panels.front().shape()[0], half = p.mapping.size() / 2;
+        std::vector<float> springs, masses(k), factors;
+        std::vector<uint32_t> pinIds, seamIds, groups(k);
+        std::iota(groups.begin(), groups.end(), 0);
+        std::array<physics::DeformableBody, 2> bodies;
         for (uint32_t side = 0; side < 2; ++side) {
-            auto& panel = p.panels[side];
-            auto body = model.addShell(panel, material);
-            model.pinEdge(body, side ? physics::PanelEdge::vMin : physics::PanelEdge::vMax, {1, 18, .012f});
-            auto w = panel.shape()[0];
-            auto points = std::span(panel.controlPoints());
-            for (auto [x, y, z] : side ? points.first(w) : points.last(w)) {
+            bodies[side] = model.addShell(p.patterns[side], material);
+            auto index = side * half;
+            for (float m : model.fabricMasses(bodies[side]))
+                masses[p.mapping[index++]] += m;
+        }
+        const auto& knots = p.panels.front().knotsU();
+        for (uint32_t i = 0; i < w; ++i) {
+            auto a = p.mapping[half - 2 * w + i], b = p.mapping[half - w + i], c = p.mapping[half + w + i];
+            // For matching clamped knots, C1 requires a - 2b + c = 0.
+            // Project in the lumped mass metric and truncate the triple together.
+            if (b == p.mapping[half + i]) {
+                seamIds.insert(seamIds.end(), {a, b, c});
+                auto denom = 1 / masses[a] + 4 / masses[b] + 1 / masses[c];
+                factors.insert(factors.end(), {1 / masses[a] / denom, -2 / masses[b] / denom, 1 / masses[c] / denom});
+                groups[a] = groups[c] = b;
+            }
+            for (auto id : {b, p.mapping[half + i]}) {
+                auto x = p.seed[id].x, y = p.seed[id].y, z = p.seed[id].z;
                 float u = std::abs(x - center.x) / .30;
-                anchors.insert(anchors.end(), {x, y, z - .047f});
-                weights.push_back(.55f * std::max(.18f * u, 1 - std::abs(u - .5f) / .5f));
+                auto bone = u < .62f ? "Neck" : (x > center.x ? "LeftArm" : "RightArm");
+                anchors.push_back({bone, {x, y, z - .047f, 1}});
+                float weight = .55f * std::max(.18f * u, 1 - std::abs(u - .5f) / .5f);
+                float length = .60f * (knots[i + 3] - knots[i]) / 3;
+                springs.push_back(dt * dt * 450 * length * weight / (1 - weight));
+                pinIds.push_back(id);
             }
         }
+        auto src = input("anchors", pinTargets.shape());
+        copyTargets.emplace(compile(device, std::array{src}, std::array{src}));
+        uint32_t count = seamIds.size() / 3;
+        auto triples = constant({3 * count}, seamIds), projection = constant({count, 3, 1}, factors);
+        auto groupIds = constant({k}, groups);
         auto controlV = storage(device, {k, 3});
         auto target = storage(device, {k, 3}), accepted = storage(device, {k, 3});
-        put(controlX, p.rest);
+        put(controlX, p.seed);
         put(controlV, std::vector<float>(3 * k));
         auto clothIds = rows(0, nc), ropeIds = rows(nc, nr);
         auto panelIds = constant({uint32_t(p.mapping.size())}, p.mapping);
@@ -284,22 +328,14 @@ struct Outfit {
 
         StreamGraph graph(device);
         auto x = graph.input(positions), v = graph.input(velocity);
-        // Match the hip translation interpolated between the four walk keys.
         auto up = constant({3}, std::array{0.f, 0.f, 1.f});
-        auto right = constant({3}, std::array{1.f, 0.f, 0.f});
-        auto cycles = maximum(0, graph.input(clock) + dt - release) / 1.05f;
-        auto stride = abs(4 * (cycles - floor(cycles)) - 2) - 1;
-        auto shift = center.x * (stride - 1) * right + .035f * (1 - abs(stride)) * up;
-        physics::FabricInputs pins;
-        auto count = uint32_t(weights.size());
-        pins.weights = constant({count}, weights);
-        pins.targets = constant({count, 3}, anchors) + shift;
-        // Average the two shell predictions at each shared shoulder control.
         auto old = graph.input(controlX), speed = graph.input(controlV);
-        auto predicted = model.fabricStep({unsqueeze(old[panelIds], 1), .955f * unsqueeze(speed[panelIds], 1)}, dt, 1, pins);
-        graph.output(scatter_sum(panelIds, select(predicted.position, 1, 0), k) / constant({k, 1}, counts), target);
+        auto gravity = (9.81 * dt) * up;
+        // Integrate linear air resistance (N s/m³) per unit area.
+        float drag = 1 + dt * .8 / material.areaDensity;
+        graph.output(old + dt * (speed - gravity) / drag, target);
         graph.output(old, accepted);
-        auto goal = x[ropeIds] + dt * (.985f * v[ropeIds] - (9.81 * dt) * up);
+        auto goal = x[ropeIds] + dt * (v[ropeIds] - gravity);
         graph.output(x, index.state);
         graph.output(goal, rope.goal);
         graph.output(graph.input(clock) + dt, clock);
@@ -308,33 +344,46 @@ struct Outfit {
             // control the tightest motion bound of the samples it influences.
             auto dist2 = g.input(index.squaredDistances()), q = g.input(accepted);
             auto bounds = scatter_min(controlIds, dist2[sampleIds], k);
-            g.output(physics::boundDisplacement(q, candidate, bounds), accepted);
+            candidate = materialize(candidate);
+            auto tri = reshape(candidate[triples], {count, 3, 3});
+            auto error = select(tri, 1, 0) - 2 * select(tri, 1, 1) + select(tri, 1, 2);
+            auto change = reshape(projection * unsqueeze(error, 1), {3 * count, 3});
+            auto smooth = candidate - scatter_sum(triples, change, k);
+            g.output(physics::boundDisplacement(q, smooth, bounds, groupIds), accepted);
             auto strand = physics::boundDisplacement(g.input(index.state)[ropeIds], strandGoal, dist2[ropeIds]);
             g.output(concat(std::array{sample(q), strand}), index.state);
         };
         graph.stage(index.bounds());
-        move(graph, graph.input(target), hands(graph, graph.input(rope.goal)));
+        // Inertial transport. Gravity enters through the residual so that
+        // equilibrium is a fixed point even with a finite sweep budget.
+        move(graph, old + dt * speed / drag, hands(graph, graph.input(rope.goal)));
+        begin = graph.compile();
 
-        // Solve the shared contact blocks against the elastic prediction.
         StreamGraph step(device);
         step.stage(index.contacts(positions, dt));
         auto current = step.input(index.state), contact = step.input(index.blocks);
         auto position = step.input(accepted);
-        auto inertia = physics::inertiaBlock(position, step.input(target));
-        // Lump the contact Hessian by row sums, using the same basis as the force.
-        auto block = physics::VertexBlock::unpack(transpose(contact[clothIds]) / mass);
-        // Relax the simultaneous contact updates and limit each to 1.5 mm.
-        auto delta = (inertia + block).solve();
-        auto response = position + .5f * delta / unsqueeze(maximum(1, norm(delta, 1) / .003f), 1);
+        auto iterate = reshape(position[panelIds], {2, half, 3});
+        auto x0 = reshape(step.input(controlX)[panelIds], {2, half, 3});
+        auto elastic = [&](int side) {
+            return model.fabricBlocks(bodies[side], select(iterate, 0, side), select(x0, 0, side), dt).packed();
+        };
+        auto blocks = scatter_sum(panelIds, concat(std::array{elastic(0), elastic(1)}), k);
+        auto pins = constant({2 * w}, pinIds);
+        auto tension = physics::inertiaBlock(position[pins], step.input(pinTargets)).packed();
+        blocks = blocks + scatter_sum(pins, tension * constant({2 * w, 1, 1}, springs), k);
+        blocks = blocks + transpose(contact[clothIds]);
+        auto inertia = physics::inertiaBlock(position, step.input(target), drag);
+        auto block = physics::VertexBlock::unpack(materialize(blocks / constant({k, 1, 1}, masses)));
+        auto response = position + .35f * (inertia + block).solve();
         step.output(current[ropeIds], rope.positions);
         step.output(contact[ropeIds], rope.blocks);
         step.stage(rope.positionSweep);
         move(step, response, hands(step, step.input(rope.positions)));
         step.output(current[ropeIds], rope.positions);
         step.stage(rope.orientationSweep);
-        graph.stage(step.compile(), 3);
-        graph.output(x, projected);
-        solve = graph.compile();
+        step.output(step.input(positions), projected);
+        sweep = step.compile();
 
         // Return only the character's correction and friction impulse to the
         // controls. Transferring absolute positions would smooth out the folds.
@@ -352,22 +401,46 @@ struct Outfit {
             return unsqueeze(maximum(0, 1 - error / maximum(norm(requested, 1), 1e-7f)), 1);
         };
         auto clothVelocity = (oldQ - end.input(controlX)) / dt + reached(q - oldQ, change) * correction(impulse[clothIds]);
-        // Limit the speed fed back into the fabric after abrupt contact corrections.
-        clothVelocity = clothVelocity / unsqueeze(maximum(1, norm(clothVelocity, 1) / 2), 1);
         end.output(clothVelocity, controlV);
         auto ropeFraction = reached((surface - before)[ropeIds], (body - before)[ropeIds]);
         auto ropeVelocity = surfaceVelocity[ropeIds] + ropeFraction * impulse[ropeIds];
         end.output(concat(std::array{sample(end.input(controlV)), ropeVelocity}), velocity);
-        end.output(q, controlX);
-        end.output(surface, positions);
-        end.output(surface[ropeIds], rope.positions);
-        finish = end.compile();
+        project = end.compile();
+        StreamGraph commit(device);
+        commit.output(commit.input(accepted), controlX);
+        commit.output(commit.input(index.state), positions);
+        commit.output(commit.input(index.state)[ropeIds], rope.positions);
+        finish = commit.compile();
     }
 
-    void advance(DrawContext& frame, ClothCollision& collision, uint32_t steps) {
+    void bind(const Rig& rig, std::span<const glm::mat4> initial) {
+        for (auto& anchor : anchors) {
+            anchor.joint = rig.jointIndex(anchor.bone);
+            anchor.local = glm::inverse(initial[anchor.joint]) * anchor.local;
+        }
+    }
+
+    void advance(Device& device, DrawContext& frame, ClothCollision& collision, uint32_t steps,
+                 std::span<const glm::mat4> poses) {
+        size_t stride = poses.size() / (steps + 1);
+        std::vector<glm::vec3> targets(anchors.size());
         for (uint32_t i = 1; i <= steps; ++i) {
-            solve.record(frame);
-            collision.record(frame, i, dt, index.state.region(), projected.region(), velocity.region());
+            // A distinct upload for every substep in every in-flight frame.
+            auto slot = frame.frameSlot() * maxSteps + i - 1;
+            while (uploads.size() <= slot)
+                uploads.emplace_back(device, pinTargets.shape(), BufferUsageFlag::Shared);
+            for (size_t j = 0; j < anchors.size(); ++j) {
+                const auto& a = anchors[j];
+                targets[j] = glm::vec3(poses[i * stride + a.joint] * a.local);
+            }
+            put(uploads[slot].view(), targets);
+            copyTargets->record(frame, std::array{Argument(uploads[slot].view())}, std::array{pinTargets});
+            begin.record(frame);
+            for (int iteration = 0; iteration < 3; ++iteration) {
+                sweep.record(frame);
+                collision.record(frame, i, dt, index.state.region(), projected.region(), velocity.region());
+                project.record(frame);
+            }
             finish.record(frame);
         }
     }
@@ -630,6 +703,8 @@ void run(Device& device, Window* window, const Options& options) {
     bounds |= Vec3f(-1, -1, .2f);
     bounds |= Vec3f(1, 1, 2);
     std::vector<glm::mat4> poses;
+    walk.sampleSubsteps(rig, 0, dt, 0, poses);
+    outfit.bind(rig, poses);
     uint64_t tick = 0;
     auto last = std::chrono::steady_clock::now();
     double remainder = 0;
@@ -652,7 +727,7 @@ void run(Device& device, Window* window, const Options& options) {
         if (steps) {
             walk.sampleSubsteps(rig, tick * dt - release, dt, steps, poses);
             collision.prepare(draw->frameSlot(), poses, rig.joints().size(), bounds);
-            outfit.advance(*draw, collision, steps);
+            outfit.advance(device, *draw, collision, steps, poses);
             tick += steps;
         }
         if (window) {

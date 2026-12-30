@@ -6,16 +6,6 @@
 #include <tuple>
 
 namespace hotfish::physics {
-/// Negative energy gradient and symmetric Hessian in xx,xy,xz,yy,yz,zz order.
-struct VertexBlock {
-    tensor::Expr force, hessian;
-    HOTFISH_PUBLIC VertexBlock operator+(const VertexBlock&) const;
-    HOTFISH_PUBLIC tensor::Expr solve() const;
-    HOTFISH_PUBLIC VertexBlock scatter(const tensor::Expr& vertices, uint32_t size) const;
-    HOTFISH_PUBLIC tensor::Expr packed() const;
-    static HOTFISH_PUBLIC VertexBlock unpack(const tensor::Expr& rows);
-};
-
 HOTFISH_PUBLIC VertexBlock inertiaBlock(tensor::Expr position, tensor::Expr target, float mass = 1);
 HOTFISH_PUBLIC VertexBlock springBlock(tensor::Expr separation, tensor::Expr previous, tensor::Expr material, float dt);
 /// Differentiate independent energies before gathering or scattering shared vertices.
@@ -37,4 +27,9 @@ HOTFISH_PUBLIC tensor::Expr floorContact(VertexBlock block, tensor::Expr positio
 HOTFISH_PUBLIC tensor::Expr boundDisplacement(tensor::Expr reference, tensor::Expr candidate,
                                               tensor::Expr squaredDistances, float fraction = .45f,
                                               float margin = 2e-6f);
+/// Controls with the same group index (in [0, N)) advance by the same
+/// safe fraction, preserving linear constraints within each group.
+HOTFISH_PUBLIC tensor::Expr boundDisplacement(tensor::Expr reference, tensor::Expr candidate,
+                                              tensor::Expr squaredDistances, tensor::Expr groups,
+                                              float fraction = .45f, float margin = 2e-6f);
 }  // namespace hotfish::physics

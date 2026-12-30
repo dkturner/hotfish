@@ -7,10 +7,16 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
 from hotfish import direct, geom, physics, tensor
+
+samples = str(Path(__file__).resolve().parents[1] / "samples")
+with patch.object(sys, "path", [samples, *sys.path]):
+    import cloth_belt as poncho
+    from benchmark_poncho import measure
 
 
 def read(view):
@@ -99,6 +105,43 @@ class Splines(unittest.TestCase):
         np.testing.assert_allclose(actual, expected)
         with self.assertRaises(ValueError):
             tensor.map_elements([a], [a*b], [x])
+
+    def test_panel_blocks_and_strip_response(self):
+        # A unit square pulled to 2% Green strain: first Piola traction
+        # is stretch times the second Piola resultant.
+        panel = geom.BSplineSurface.rectangle(1, 1, (2, 3), degree=2)
+        model = physics.Model()
+        material = poncho.wool()
+        model.add_shell(panel, material)  # Nonzero offset for the panel under test.
+        body = model.add_shell(panel, material)
+        masses = model.fabric_masses(body)
+        self.assertAlmostEqual(sum(masses), .32, places=6)
+        self.assertGreater(max(masses), min(masses))
+        points = np.array(panel.control_points, np.float32)
+        x = tensor.input("x", points.shape)
+        dt = 1/360
+        block = model.fabric_blocks(body, x, x, dt)
+        for axis, load in enumerate((12., 17.)):
+            stretched = points.copy()
+            stretched[:, axis] *= np.sqrt(1.04)
+            force, hessian = evaluate([x], [block.force, block.hessian], [upload(stretched).view])
+            force = force / dt**2
+            np.testing.assert_allclose(force.sum(axis=0), 0., atol=.0001)
+            self.assertAlmostEqual(float(-force[points[:, axis] == points[:, axis].max(), axis].sum()),
+                                   load*np.sqrt(1.04), places=3)
+            self.assertTrue(np.all(hessian[:, [0, 3, 5]] >= 0))
+        # Rotate the weft direction without changing its length. Only shear
+        # contributes, and the top-edge resultant is 105 * 0.1 N/m.
+        sheared = points.copy()
+        sheared[:, 0] += .1*points[:, 1]
+        sheared[:, 1] *= np.sqrt(.99)
+        force, = evaluate([x], [block.force], [upload(sheared).view])
+        load = -force[points[:, 1] == points[:, 1].max(), 0].sum()/dt**2
+        self.assertAlmostEqual(float(load), 10.5, places=3)
+        with self.assertRaises(ValueError):
+            model.fabric_blocks(body, x, x, 0)
+        with self.assertRaises(ValueError):
+            model.fabric_blocks(body, x, x[0], dt)
 
     def test_custom_law_and_field(self):
         panel = geom.BSplineSurface.rectangle(1, 1, (1, 1), degree=2)
@@ -325,14 +368,68 @@ class Splines(unittest.TestCase):
         actual, = evaluate([], [step.deformable_position], [])
         np.testing.assert_allclose(actual, expected, atol=1e-5)
 
-    def test_poncho_contact(self):
-        from unittest.mock import patch
-        samples = str(Path(__file__).resolve().parents[1] / "samples")
-        with patch.object(sys, "path", [samples, *sys.path]):
-            from cloth_belt import ContactGrid, garment
+    def test_grouped_motion_bound(self):
+        # A tight bound on the middle row scales the entire seam triple.
+        x = tensor.input("x", (4, 3))
+        d = tensor.input("d", (4,))
+        groups = tensor.constant(np.array([1, 1, 1, 3], np.uint32))
+        goal = np.array([[1, 0, 0], [2, 0, 0], [3, 0, 0], [1, 0, 0]], np.float32)
+        bounded = physics.bound_displacement(0*x, x, d, groups=groups, margin=0., fraction=.4)
+        result, = evaluate([x, d], [bounded], [upload(goal).view, upload([100, 1, 100, 100]).view])
+        np.testing.assert_allclose(result[:, 0], [.2, .4, .6, 1.], atol=1e-6)
 
-        rest, panels, mapping = garment()
-        grid = ContactGrid(device, panels, mapping)
+    def test_poncho_step(self):
+        outfit = poncho.Outfit(device)
+        renderer, walk, _, _ = poncho.scene_graph(device, outfit, device.allocate_image(64, 64))
+        fields = outfit.body.collection.fields
+        # A true signed distance changes by at most the spacing along an edge.
+        for field in fields:
+            grid = field.grid
+            for axis in range(3):
+                self.assertLessEqual(abs(np.diff(np.asarray(grid), axis=axis)).max(), grid.voxel_size+1e-5)
+        sample = walk.fixed_step_sampler(poncho.DT)
+        step = round(poncho.RELEASE/poncho.DT)
+        frame = device.draw_context()
+        outfit.advance(frame, sample, step, 2)
+        frame.submit().wait()
+        graph = tensor.StreamGraph(device)
+        host = []
+        for src in (outfit.control_x, outfit.targets):
+            dst = tensor.Tensor(device, src.view.shape, host_visible=True)
+            graph.output(graph.input(src), dst)
+            host.append(dst)
+        graph.compile().run(device)
+        q, targets = [read(buf.view) for buf in host]
+        expected = [tuple(sample(2)[i]*p)[:3] for i, p in outfit.local]
+        np.testing.assert_allclose(targets, expected, atol=1e-6)
+        self.assertEqual(len(outfit.seams), 10)
+        for a, b, c in outfit.seams:
+            np.testing.assert_allclose(q[a]+q[c], 2*q[b], atol=1e-6)
+        # Render two tessellations from exactly the same state. Their common
+        # parameter samples agree and neither writes to the control buffer.
+        mapping = poncho.upload(device, (len(outfit.mapping),), outfit.mapping, "I")
+        _, _, fine, _, shade = poncho.sample_panels(device, outfit.panels, outfit.control_x, mapping, (90, 144))
+        graph = tensor.StreamGraph(device)
+        graph.stage(outfit.shade)
+        graph.stage(shade)
+        views = []
+        for src in (outfit.control_x, outfit.cloth, fine):
+            dst = tensor.Tensor(device, src.view.shape, host_visible=True)
+            graph.output(graph.input(src), dst)
+            views.append(dst)
+        graph.compile().run(device)
+        after, low, high = [read(buf.view) for buf in views]
+        np.testing.assert_array_equal(after, q)
+        np.testing.assert_allclose(low.reshape(2, 73, 46, 3), high.reshape(2, 145, 91, 3)[:, ::2, ::2], atol=1e-6)
+        metrics = measure(outfit, q, sample(2))
+        self.assertLess(metrics["angle"], .01)
+        self.assertLess(metrics["gap"], .001)
+        self.assertLess(metrics["penetration"], 1.)
+        self.assertAlmostEqual(outfit.mass, .43154, places=4)
+
+    def test_poncho_contact(self):
+        rest, panels, mapping = poncho.garment()
+        grid = poncho.ContactGrid(device, panels, mapping)
         # Six samples per shoulder are shared. The neck remains open.
         n = len(grid.points)
         self.assertEqual(n, 2*26*34-12)

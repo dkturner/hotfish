@@ -30,7 +30,8 @@ REGIONS = {
     **{side + part: {side + part} for side in ("Left", "Right")
        for part in ("Arm", "ForeArm", "UpLeg", "Leg", "Foot")},
 }
-RAY = Vector((0.371, 0.829, 0.419)).normalized()
+RAYS = [Vector(direction).normalized() for direction in
+        ((.371, .829, .419), (-.617, .251, -.745), (.839, -.505, .203))]
 
 
 def closed_surface(obj, *, hull_points=None):
@@ -55,16 +56,25 @@ def closed_surface(obj, *, hull_points=None):
         mesh.free()
 
 
-def signed_distance(tree, point):
-    _, _, _, distance = tree.find_nearest(point)
+def inside_surface(tree, point, ray):
     origin = point
     inside = False
     while True:
-        hit, _, _, _ = tree.ray_cast(origin, RAY)
+        hit, _, _, _ = tree.ray_cast(origin, ray)
         if hit is None:
-            return -distance if inside else distance
+            return inside
         inside = not inside
-        origin = hit + 0.00001 * RAY
+        origin = hit + 0.00001 * ray
+
+
+def signed_distance(tree, point):
+    _, _, _, distance = tree.find_nearest(point)
+    # A ray grazing a vertex can miss a crossing or count it twice. Break
+    # disagreements with a third ray so a single miss cannot flip the sign.
+    a = inside_surface(tree, point, RAYS[0])
+    b = inside_surface(tree, point, RAYS[1])
+    inside = a if a == b else inside_surface(tree, point, RAYS[2])
+    return -distance if inside else distance
 
 
 def weighted_points(obj, groups):

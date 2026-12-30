@@ -22,6 +22,16 @@
 /// Rigid and deformable body simulation. See [Drop a sphere onto a plane](physics.md).
 namespace hotfish::physics {
 
+/// Negative energy gradient and symmetric Hessian in xx,xy,xz,yy,yz,zz order.
+struct VertexBlock {
+    tensor::Expr force, hessian;
+    HOTFISH_PUBLIC VertexBlock operator+(const VertexBlock&) const;
+    HOTFISH_PUBLIC tensor::Expr solve() const;
+    HOTFISH_PUBLIC VertexBlock scatter(const tensor::Expr& vertices, uint32_t size) const;
+    HOTFISH_PUBLIC tensor::Expr packed() const;
+    static HOTFISH_PUBLIC VertexBlock unpack(const tensor::Expr& rows);
+};
+
 /// Moving field projection with nine bindings and a 64-byte step.
 HOTFISH_PUBLIC ComputePipeline* surfaceSdfPipeline(ResourceGroup& resources);
 
@@ -407,6 +417,12 @@ public:
     /// One differentiable substep for a collection of spline panels, including ordered pin and seam projections.
     HOTFISH_PUBLIC StateExpressions::Deformable fabricStep(const StateExpressions::Deformable& state, float dt,
                                                            uint32_t iterations = 1, FabricInputs inputs = {}) const;
+    /// Lumped control masses in panel order, in kg, before pin constraints.
+    HOTFISH_PUBLIC std::vector<float> fabricMasses(DeformableBody body) const;
+    /// Panel-local elastic and damping blocks scaled by dt squared. Both positions
+    /// are (controls, 3). Add inertia, constraints and contact before solving.
+    HOTFISH_PUBLIC VertexBlock fabricBlocks(DeformableBody body, tensor::Expr positions, tensor::Expr previous,
+                                            float dt) const;
     HOTFISH_PUBLIC uint32_t fabricPointCount(DeformableBody body) const;
     HOTFISH_PUBLIC FabricStrain fabricStrain(DeformableBody body, const tensor::Expr& positions) const;
     HOTFISH_PUBLIC tensor::Expr fabricEnergy(DeformableBody body, const tensor::Expr& positions) const;
