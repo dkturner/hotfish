@@ -170,6 +170,10 @@ def main():
                     check=check)
     samples = ROOT / "samples"
     package_splines(check)
+    package_archive("hotfish-visibility.zip", [samples / "visibility.py"],
+                    "Use a Hotfish build with direct.InstanceCuller. Run python visibility.py --output columns.ppm\n"
+                    "to save the partial view. Add --validation to check the count and original indices too.\n",
+                    check=check)
     package_archive("hotfish-sensors.zip", [samples / "sensors.py"],
                     "Use a Hotfish build with pyscene.SensorTarget. Run python sensors.py to test two cameras.\n"
                     "Add --output sensors.ppm for a preview of colour, depth, world normals and object IDs.\n",

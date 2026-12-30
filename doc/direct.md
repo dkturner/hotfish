@@ -74,6 +74,45 @@ record `copyToTensor` into a packed float32 view shaped `{height, width, 4}`.
 Single-channel `R32_Float` and `R32_SInt` targets use packed float32 and
 int32 views shaped `{height, width}`. Align the buffer offset to a whole pixel.
 
+## Cull instances on the GPU
+
+Use @ref hotfish::InstanceCuller to draw many copies of one mesh. Include
+`<hotfish/linalg.hpp>` for the projection times view matrix. Allocate a
+culler once and reuse it across frames. This example assumes an indexed
+mesh with 36 indices, a 16-byte instance binding and a vertex shader that
+takes the same camera matrix as a push constant.
+
+```cpp
+using namespace hotfish;
+InstanceCuller culler(device, capacity, 16);
+{
+    DrawScope frame(&device);
+    culler.recordIndexed(*frame, clipFromWorld, bounds, records, {36, count, 0, 0, 0});
+    frame->pipeline(pipeline);
+    frame->pushConstants(clipFromWorld);
+    frame->vertexBuffer(0, vertices);
+    frame->vertexBuffer(1, &culler.instances());
+    frame->indexBuffer(indices);
+    frame->drawIndicesIndirect({&culler.arguments(), 0, sizeof(DrawIndexedIndirectCommand)});
+}
+```
+
+Supply `bounds` and `records` as storage buffer regions with four-byte
+aligned offsets. Each bound is a world-space float32 sphere `(x, y, z, radius)`
+enclosing the transformed mesh. For interleaved data, pass the distance
+in bytes between successive spheres as the last argument to `recordIndexed`.
+The frustum uses Vulkan clip depth from zero to w. The test keeps spheres
+that touch a plane and skips non-finite spheres and negative radii.
+
+Set the input `instanceCount` to the candidate count and `firstInstance`
+to zero. For a mesh without indices, pair `record` with `drawVerticesIndirect`
+and use `sizeof(DrawIndirectCommand)`. Both paths write the visible count
+directly into the command. The packed records preserve input order and
+`sourceIndices()` gives the original uint32 indices relative to the input
+slice. Draw before reusing the culler for another view. For diagnostics,
+enable `hostVisible` at construction and wait for submission before reading
+the uint32 count at byte offset four in `arguments()`.
+
 ## Capture a sensor view
 
 Include `<hotfish/scenegraph.hpp>` and `<hotfish/tensor.hpp>`. Attach a

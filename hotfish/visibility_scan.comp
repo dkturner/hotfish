@@ -1,0 +1,65 @@
+#version 450
+// Copyright (c) 2026 David Turner
+// SPDX-License-Identifier: Apache-2.0
+
+// Scan consecutive blocks in input order. Level zero starts with sphere tests.
+// Higher levels replace the previous level's block totals with local offsets.
+layout(local_size_x=128) in;
+layout(std430, binding=0) readonly buffer Bounds { float data[]; };
+layout(std430, binding=1) buffer Scratch { uint offsets[]; };
+layout(std430, binding=2) writeonly buffer Arguments { uint command[]; };
+layout(push_constant) uniform Scan {
+    vec4 planes[6];
+    uint count;
+    uint base;
+    uint boundsOffset;
+    uint boundsStride;
+    uint elements;
+    uint first;
+    int vertexOffset;
+} pc;
+
+bool visible(uint index) {
+    uint p = pc.boundsOffset + index * pc.boundsStride;
+    vec4 sphere = vec4(data[p], data[p+1], data[p+2], data[p+3]);
+    if (sphere.w < 0 || any(isnan(sphere)) || any(isinf(sphere))) return false;
+    for (int i = 0; i < 6; ++i)
+        if (dot(pc.planes[i], vec4(sphere.xyz, 1)) < -sphere.w) return false;
+    return true;
+}
+
+shared uint sums[2][128];
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    uint lane = gl_LocalInvocationIndex;
+    uint value = 0;
+    if (i < pc.count)
+        value = pc.base == 0 ? uint(visible(i)) : offsets[pc.base + i];
+
+    sums[0][lane] = value;
+    uint bank = 0;
+    for (uint step = 1; step < 128; step *= 2) {
+        barrier();
+        uint left = lane >= step ? sums[bank][lane - step] : 0;
+        sums[1-bank][lane] = sums[bank][lane] + left;
+        bank = 1-bank;
+    }
+    uint inclusive = sums[bank][lane];
+    if (i < pc.count) {
+        // Only level zero needs a visibility bit. Local offsets fit in 31 bits.
+        uint flag = pc.base == 0 ? value << 31 : 0;
+        offsets[pc.base + i] = flag | (inclusive - value);
+    }
+    if (lane == 127) {
+        if (gl_NumWorkGroups.x > 1) {
+            offsets[pc.base + pc.count + gl_WorkGroupID.x] = inclusive;
+        } else {
+            command[0] = pc.elements;
+            command[1] = inclusive;
+            command[2] = pc.first;
+            command[3] = uint(pc.vertexOffset); // zero firstInstance for a non-indexed draw
+            command[4] = 0;
+        }
+    }
+}

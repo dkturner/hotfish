@@ -205,8 +205,12 @@ validation results and hardware, and identify paths still awaiting tests.
   match PoseCamera depth and masks on Linux with Vulkan validation on Mesa
   llvmpipe, GeForce RTX 4090 and Intel UHD Graphics 770. Windows and macOS
   checks remain open.
-- [ ] **GPU visibility.** Compact visible instances and keep counts on
-  the GPU. Compare empty, partial and full visibility against CPU culling.
+- [x] **GPU visibility.** Direct's InstanceCuller compacts sphere-tested
+  instances in input order and writes the indirect instance count on the GPU.
+  The [column sample](samples/visibility.py) matched CPU culling for empty,
+  partial and full views with both draw paths. [Validation tests](tests/visibility.py)
+  passed on Linux with Mesa llvmpipe, GeForce RTX 4090 and Intel UHD 770.
+  Windows and macOS verification remains open.
 - [ ] **Shadow and occlusion quality.** Test stable directional cascades
   as the camera moves. Evaluate screen-space occlusion separately and
   apply it only to indirect diffuse lighting.

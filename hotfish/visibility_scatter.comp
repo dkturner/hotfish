@@ -1,0 +1,29 @@
+#version 450
+// Copyright (c) 2026 David Turner
+// SPDX-License-Identifier: Apache-2.0
+
+layout(local_size_x=128) in;
+layout(std430, binding=0) readonly buffer Scratch { uint offsets[]; };
+layout(std430, binding=1) readonly buffer InputRecords { uint source[]; };
+layout(std430, binding=2) writeonly buffer OutputRecords { uint records[]; };
+layout(std430, binding=3) writeonly buffer SourceIndices { uint indices[]; };
+layout(push_constant) uniform Scatter { uint count; uint offset; uint stride; } pc;
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.count) return;
+    uint local = offsets[i];
+    if ((local & 0x80000000u) == 0) return;
+    // Add the offset of each enclosing block without a separate down-sweep.
+    uint dest = local & 0x7fffffffu;
+    uint base = 0;
+    uint block = i;
+    for (uint n = pc.count; n > 128; n = (n + 127) / 128) {
+        base += n;
+        block /= 128;
+        dest += offsets[base + block];
+    }
+    indices[dest] = i;
+    for (uint j = 0; j < pc.stride; ++j)
+        records[dest * pc.stride + j] = source[pc.offset + i * pc.stride + j];
+}

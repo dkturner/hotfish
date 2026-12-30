@@ -159,6 +159,23 @@ void simulation(Device& device) {
     check(get(depth, 21) == 0, "empty sensor view must be clear");
 }
 
+void visibility(Device& device) {
+    const std::array<float, 12> spheres{0, 0, .5f, .1f, 2, 0, .5f, .1f, -1.25f, 0, .5f, .25f};
+    BufferRegion input{device.allocateBuffer(sizeof(spheres)), 0, sizeof(spheres)};
+    input.buffer->setData(spheres.begin(), spheres.end());
+    InstanceCuller culler(device, 3, 16, true);
+    DrawScope frame(&device);
+    culler.recordIndexed(*frame, linalg::Mat4f::I(), input, input, {6, 3, 4, -2, 0});
+    frame.submit()->wait();
+    DrawIndexedIndirectCommand command;
+    culler.arguments().getData(0, reinterpret_cast<char*>(&command), sizeof(command));
+    check(command.indexCount == 6 && command.instanceCount == 2 && command.firstIndex == 4 &&
+          command.vertexOffset == -2 && command.firstInstance == 0, "culled indexed command");
+    std::array<uint32_t, 2> indices;
+    culler.sourceIndices().getData(0, reinterpret_cast<char*>(indices.data()), sizeof(indices));
+    check(indices[0] == 0 && indices[1] == 2, "sphere tangent to the left plane must survive");
+}
+
 void kernel(Device& device) {
     using K = shader::ShaderKernel;
     auto k = K::compute({2, 1, 1});
@@ -180,6 +197,7 @@ int main() {
         elements(*device);
         reverse(*device);
         simulation(*device);
+        visibility(*device);
         kernel(*device);
     } catch (const feature_not_available& e) {
         std::cerr << e.what() << '\n';

@@ -146,6 +146,10 @@ if(HOTFISH_BUILD_TESTS AND BUILD_TESTING)
         FAIL_REGULAR_EXPRESSION "Validation Error|VUID|SYNC-HAZARD")
     add_test(NAME video_tests COMMAND ${CMAKE_COMMAND} -E env "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}"
         ${Python3_EXECUTABLE} -X faulthandler "${PROJECT_SOURCE_DIR}/tests/video.py")
+    add_test(NAME visibility_tests COMMAND ${CMAKE_COMMAND} -E env "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}"
+        ${Python3_EXECUTABLE} -X faulthandler "${PROJECT_SOURCE_DIR}/tests/visibility.py")
+    add_test(NAME visibility_sample_tests COMMAND ${CMAKE_COMMAND} -E env "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}"
+        ${Python3_EXECUTABLE} -X faulthandler "${PROJECT_SOURCE_DIR}/samples/visibility.py" --validation)
     add_test(NAME indirect_draw_tests COMMAND ${CMAKE_COMMAND} -E env "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}"
         ${Python3_EXECUTABLE} -X faulthandler "${PROJECT_SOURCE_DIR}/samples/indirect_draws.py" --validation)
     add_test(NAME render_profile_tests COMMAND ${CMAKE_COMMAND} -E env "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}"
@@ -163,7 +167,7 @@ if(HOTFISH_BUILD_TESTS AND BUILD_TESTING)
         ${Python3_EXECUTABLE} -X faulthandler "${PROJECT_SOURCE_DIR}/tests/sensors.py")
     add_test(NAME sensor_sample_tests COMMAND ${CMAKE_COMMAND} -E env "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}"
         ${Python3_EXECUTABLE} -X faulthandler "${PROJECT_SOURCE_DIR}/samples/sensors.py" --validation)
-    set_tests_properties(sensor_tests sensor_sample_tests video_tests indirect_draw_tests render_profile_tests gltf_material_tests shadow_tests hdr_environment_tests postprocessing_tests
+    set_tests_properties(visibility_tests visibility_sample_tests sensor_tests sensor_sample_tests video_tests indirect_draw_tests render_profile_tests gltf_material_tests shadow_tests hdr_environment_tests postprocessing_tests
         PROPERTIES SKIP_RETURN_CODE 77
         FAIL_REGULAR_EXPRESSION "Validation Error|VUID|SYNC-HAZARD")
     add_test(NAME sample_download_tests COMMAND ${CMAKE_COMMAND} -E env "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}"

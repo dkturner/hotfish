@@ -39,6 +39,9 @@ set(hotfish_SOURCES
     cuda_buffer.cc
     pipeline.cc 
     compute.cc
+    visibility.cc
+    visibility_scan.comp
+    visibility_scatter.comp
     swapchain.cc 
     renderpass.cc 
     drawcontext.cc 

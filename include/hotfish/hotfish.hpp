@@ -32,6 +32,7 @@
 
 namespace hotfish {
 
+namespace linalg { struct Mat4f; }
 namespace tensor {
 class TensorView;
 }
@@ -1580,6 +1581,38 @@ public:
     virtual std::shared_ptr<ComputeSubmission> submitCompute(std::span<const ComputeDispatch> commands) {
         throw std::logic_error("asynchronous compute is unavailable on this device");
     }
+};
+
+/// Cull a stream of instances against a Vulkan view frustum and compact it in input order.
+/// Each recording overwrites the same GPU buffers. Consume them before recording again.
+/// Use a separate culler for each result that must remain available simultaneously.
+class InstanceCuller {
+public:
+    /// Reserve space for capacity records. The instance stride is a positive multiple of four bytes.
+    /// Set hostVisible for diagnostics that read the outputs after submission completes.
+    HOTFISH_PUBLIC InstanceCuller(ResourceGroup& group, uint32_t capacity, uint32_t instanceStride,
+                                  bool hostVisible = false);
+    HOTFISH_PUBLIC ~InstanceCuller();
+
+    /// Record compute work before the render pass. Bounds are float32 world-space (x, y, z, radius)
+    /// spheres with a nonnegative radius. Both input regions require Storage usage and four-byte
+    /// aligned offsets. They may share a buffer. Supply projection times view with clip Z in [0,w].
+    /// The input instanceCount selects the candidate prefix. firstInstance must be zero.
+    HOTFISH_PUBLIC void record(DrawContext& frame, const linalg::Mat4f& clipFromWorld, BufferRegion bounds,
+                                BufferRegion instances, DrawIndirectCommand draw, uint32_t boundsStride = 16);
+    /// As record(), producing one indexed indirect draw with the given first index and vertex offset.
+    HOTFISH_PUBLIC void recordIndexed(DrawContext& frame, const linalg::Mat4f& clipFromWorld, BufferRegion bounds,
+                                       BufferRegion instances, DrawIndexedIndirectCommand draw, uint32_t boundsStride = 16);
+
+    /// Packed visible instance records. Bind as an instance-rate vertex stream.
+    HOTFISH_PUBLIC Buffer& instances() const;
+    /// Original zero-based uint32 index of each compacted record, in the same order.
+    HOTFISH_PUBLIC Buffer& sourceIndices() const;
+    /// One indirect command. The uint32 at byte offset four holds the GPU-written instance count.
+    HOTFISH_PUBLIC Buffer& arguments() const;
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl;
 };
 
 /// H.264 backend. Automatic tries Vulkan Video first, then software.

@@ -289,6 +289,66 @@ Run ``python samples/indirect_draws.py --validation`` to compare zero, one
 and three instances with a direct indexed draw. The sample reads back
 only the rendered pixels.
 
+GPU instance culling
+--------------------
+
+Use ``direct.InstanceCuller`` for a batch of instances of one mesh. It
+tests bounding spheres against the view frustum, packs the surviving
+records in input order and writes one indirect command. The GPU can
+draw the result immediately, even when the visible count is zero.
+
+Create the culler once at the maximum batch size. Here the pipeline takes
+a 16-byte instance record at binding 1 and a ``linalg.Mat4f`` camera
+matrix in its push constants. Supply the same projection times view
+matrix to the culler and the vertex shader.
+
+.. code-block:: python
+
+   from hotfish import direct
+
+   culler = direct.InstanceCuller(group, capacity, instance_stride=16)
+   with direct.DrawScope(device) as frame:
+       culler.record_indexed(frame, clip_from_world, bounds, records, count, 36)
+       frame.pipeline(pipeline)
+       frame.push_constants(bytes(clip_from_world))
+       frame.vertex_buffer(0, vertices)
+       frame.vertex_buffer(1, culler.instances)
+       frame.index_buffer(indices)
+       frame.draw_indices_indirect(culler.arguments)
+
+``count`` is the number of candidates. For a mesh without indices, use
+``record`` with the vertex count and ``draw_vertices_indirect``.
+Both paths use a single draw with ``first_instance`` zero and work
+without the optional indirect count feature.
+
+* Supply storage buffers for both inputs. They can come from an earlier
+  compute dispatch. Record culling before binding the graphics pipeline,
+  since a compute dispatch ends the current render pass.
+* Pack each world-space sphere as four float32 values
+  ``(x, y, z, radius)``. Enclose the mesh after applying its instance
+  transform. The six planes use Vulkan clip depth from zero to w.
+  Spheres touching a plane survive that test. Non-finite spheres and
+  negative radii are skipped. Geometry hidden by other objects can survive.
+* To interleave bounds with instance data, pass the same buffer twice
+  and set ``bounds_offset``, ``bounds_stride`` and ``instance_offset``.
+  All offsets and strides are byte counts aligned to four. The instance
+  stride must be positive and the bounds stride must be at least 16.
+* ``source_indices`` maps each packed record back to its zero-based
+  uint32 index in the input slice. Only the first visible count entries
+  of either output stream are valid. For diagnostics, construct with
+  ``host_visible=True`` and wait for submission to complete before
+  reading the uint32 count at byte offset four in ``arguments``.
+
+Each recording overwrites the outputs. Draw one view before recording
+the next or use separate cullers to keep both results.
+
+Download the `GPU visibility ZIP`_ and run
+``python visibility.py --validation --output columns.ppm``. The example
+compares both draw paths with CPU culling in full, empty and partial
+views, then saves the partial view.
+
+.. _GPU visibility ZIP: ../tutorial/hotfish-visibility.zip
+
 Profiling a frame
 -----------------
 

@@ -64,6 +64,16 @@ def custom_post(group: direct.ResourceGroup, output: direct.Subpass, color: dire
     assert_type(post.reset_history(), None)
 
 
+def cull_instances(group: direct.ResourceGroup, frame: direct.DrawContext, bounds: direct.Buffer,
+                   data: direct.Buffer, clip: linalg.Mat4f) -> None:
+    visible = direct.InstanceCuller(group, 512, 32)
+    assert_type(visible.record(frame, clip, bounds, data, 510, 3), None)
+    assert_type(visible.record_indexed(frame, clip, bounds, data, 510, 36, vertex_offset=-2), None)
+    assert_type(visible.instances, direct.Buffer)
+    assert_type(visible.source_indices, direct.Buffer)
+    assert_type(visible.arguments, direct.Buffer)
+
+
 def indirect_draws(adapter: direct.AdapterInfo, builder: direct.PipelineBuilder,
                    frame: direct.DrawContext, commands: direct.Buffer, count: direct.Buffer) -> None:
     assert_type(adapter.max_draw_indirect_count, int)

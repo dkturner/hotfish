@@ -101,6 +101,11 @@ void checkBufferRange(const Buffer& buffer, std::size_t offset, std::size_t size
         throw py::value_error("data exceeds the buffer range");
 }
 
+BufferRegion remaining(Buffer& buffer, size_t offset) {
+    checkBufferRange(buffer, offset, 0);
+    return {&buffer, offset, buffer.size() - offset};
+}
+
 template<auto Draw>
 void drawIndirect(PythonDrawContext& frame, Buffer& arguments, uint32_t drawCount, size_t offset,
                   uint32_t stride, Buffer* countBuffer, size_t countOffset) {
@@ -392,6 +397,36 @@ void bindDirect(py::module_& root) {
          HF_DOC(hotfish::DescriptorSetBuilder));
     py::class_<PythonDrawContext, std::shared_ptr<PythonDrawContext>> frame(module, "DrawContext",
          HF_DOC(hotfish::DrawContext));
+
+    py::class_<InstanceCuller>(module, "InstanceCuller", HF_DOC(hotfish::InstanceCuller))
+        .def(py::init<ResourceGroup&, uint32_t, uint32_t, bool>(),
+             py::arg("group"), py::arg("capacity"), py::arg("instance_stride"), py::kw_only(),
+             py::arg("host_visible") = false, py::keep_alive<1, 2>(), HF_DOC(hotfish::InstanceCuller::InstanceCuller))
+        .def("record", [](InstanceCuller& culler, PythonDrawContext& frame, const linalg::Mat4f& clip,
+                          Buffer& bounds, Buffer& instances, uint32_t count, uint32_t vertices,
+                          uint32_t first, size_t boundsOffset, uint32_t boundsStride, size_t instanceOffset) {
+            culler.record(frame.get(), clip, remaining(bounds, boundsOffset), remaining(instances, instanceOffset),
+                          {vertices, count, first, 0}, boundsStride);
+        }, py::arg("frame"), py::arg("clip_from_world"), py::arg("bounds"), py::arg("instances"),
+           py::arg("instance_count"), py::arg("vertex_count"), py::kw_only(), py::arg("first_vertex") = 0,
+           py::arg("bounds_offset") = 0, py::arg("bounds_stride") = 16, py::arg("instance_offset") = 0,
+           HF_DOC(hotfish::InstanceCuller::record))
+        .def("record_indexed", [](InstanceCuller& culler, PythonDrawContext& frame, const linalg::Mat4f& clip,
+                                  Buffer& bounds, Buffer& instances, uint32_t count, uint32_t indices,
+                                  uint32_t first, int32_t vertexOffset, size_t boundsOffset,
+                                  uint32_t boundsStride, size_t instanceOffset) {
+            culler.recordIndexed(frame.get(), clip, remaining(bounds, boundsOffset), remaining(instances, instanceOffset),
+                                 {indices, count, first, vertexOffset, 0}, boundsStride);
+        }, py::arg("frame"), py::arg("clip_from_world"), py::arg("bounds"), py::arg("instances"),
+           py::arg("instance_count"), py::arg("index_count"), py::kw_only(), py::arg("first_index") = 0,
+           py::arg("vertex_offset") = 0, py::arg("bounds_offset") = 0, py::arg("bounds_stride") = 16,
+           py::arg("instance_offset") = 0, HF_DOC(hotfish::InstanceCuller::recordIndexed))
+        .def_property_readonly("instances", &InstanceCuller::instances, Policy::reference_internal,
+                               HF_DOC(hotfish::InstanceCuller::instances))
+        .def_property_readonly("source_indices", &InstanceCuller::sourceIndices, Policy::reference_internal,
+                               HF_DOC(hotfish::InstanceCuller::sourceIndices))
+        .def_property_readonly("arguments", &InstanceCuller::arguments, Policy::reference_internal,
+                               HF_DOC(hotfish::InstanceCuller::arguments));
 
     group
         .def("upload_batch", &ResourceGroup::uploadBatch, HF_DOC(hotfish::ResourceGroup::uploadBatch),
