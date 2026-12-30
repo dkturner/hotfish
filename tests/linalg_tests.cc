@@ -57,6 +57,26 @@ int main() {
         expect(c * a == inverse(b)) << "inverse fail";
     };
 
+    "camera_and_rotation_conversions"_test = [] {
+        const auto view = lookAt({3,2,1}, {3,2,0}, {0,1,0});
+        const auto p = perspective(1.2f, 1.5f, .25f, 80);
+        for (float z : {.25f, 80.f}) {
+            auto clip = p * view * Vec4f(3,2,1-z,1);
+            expect(std::abs(clip.x)+std::abs(clip.y) < 1e-6f);
+            expect(std::abs(clip.z/clip.w - (z==.25f ? -1 : 1)) < 1e-5f);
+        }
+        expect(near(inverse(p*view)*(p*view), Mat4f::I(), 1e-5f));
+        expect(throws<std::invalid_argument>([] { (void)inverse(Mat4f{}); }));
+        for (int i=0;i<3;++i) {
+            Vec3f axis;
+            axis[i]=1;
+            auto m=rotationFromAxisAngle(axis.x,axis.y,axis.z,3.14159265f);
+            auto q=quaternionFromRotation(m);
+            expect(near(rotationFromQuaternion(q),m));
+            expect(near(rotationFromQuaternion(slerp(q,-q,.5f)),m));
+        }
+    };
+
     "quaternion_product"_test = [] {
         const Vec4f i(1, 0, 0, 0), j(0, 1, 0, 0), k(0, 0, 1, 0);
         const auto ij = i * j, jk = j * k, ki = k * i, ii = i * i;

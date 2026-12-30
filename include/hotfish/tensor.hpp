@@ -9,6 +9,7 @@
 
 #include <hotfish/hotfish.hpp>
 
+#include <functional>
 #include <string_view>
 #include <variant>
 
@@ -418,9 +419,38 @@ private:
 
 class TensorStream;
 
+class StreamGraph;
+using Views = std::vector<TensorView>;
+using Seeds = std::vector<std::optional<TensorView>>;
+using Gradients = std::vector<std::optional<Expr>>;
+using StageVJP = std::function<Gradients(StreamGraph&, const Views&, const Views&, const Seeds&)>;
+
+/// External stage dependencies. The reverse rule receives the pre-write inputs,
+/// post-write outputs and cotangents. Disable replay for nondeterministic stages.
+struct StageRule {
+    Views inputs, outputs;
+    StageVJP vjp;
+    bool replay = true;
+    std::shared_ptr<StreamGraph> body;
+};
+
+/// Disjoint groups of row indices in execution order.
+struct Coloring {
+    std::vector<std::vector<uint32_t>> groups;
+    uint32_t size;
+    HOTFISH_PUBLIC Coloring(std::vector<std::vector<uint32_t>> groups, uint32_t size);
+    HOTFISH_PUBLIC std::unique_ptr<Tensor> packedIndices(ResourceGroup&) const;
+};
+
+/// Solve symmetric systems packed in xx, xy, xz, yy, yz, zz order.
+HOTFISH_PUBLIC Expr solveSymmetric3x3(const Expr& matrix, const Expr& rhs, float determinantFloor = 1e-6f);
+
+struct State;
+
 /// One scheduled operation for reverse-mode compilation. An empty expression
 /// list identifies a bound sequence whose derivative is supplied by its caller.
 struct StreamStep {
+    StageRule rule;
     Sequence forward;
     uint32_t repetitions = 1;
     std::vector<Expr> declarations, expressions;
@@ -433,6 +463,21 @@ class StreamGraph {
 public:
     /// Create an empty graph. The device must outlive the graph and compiled sequence.
     HOTFISH_PUBLIC explicit StreamGraph(Device& device);
+    HOTFISH_PUBLIC Device& device() const;
+    /// Allocate temporary storage retained by compiled sequences.
+    HOTFISH_PUBLIC TensorView temporary(Shape shape, DType dtype = DType::float32);
+    HOTFISH_PUBLIC State state(const TensorView& storage);
+    HOTFISH_PUBLIC void colored(const State&, const Coloring&, const std::function<Expr(Expr, Expr)>& update);
+    HOTFISH_PUBLIC Expr sampleSDF(const SignedDistanceSampler&, const TensorView& points);
+    HOTFISH_PUBLIC Expr sampleSDF(const SignedDistanceSampler&, const Expr& points);
+    HOTFISH_PUBLIC void stageWithVJP(const Sequence&, StageRule rule, uint32_t repetitions = 1);
+    HOTFISH_PUBLIC void repeat(const StreamGraph& body, uint32_t repetitions);
+    /// Implicit differentiation of a contractive map with a fixed number of adjoint iterations.
+    HOTFISH_PUBLIC void fixedPoint(const StreamGraph& body, Views state, Views parameters, uint32_t iterations,
+                                   std::optional<uint32_t> adjointIterations = {});
+    /// Execute forward and reverse, leaving the forward outputs in their final state.
+    HOTFISH_PUBLIC Sequence compileVJP(Views outputs, Views wrt, Views seeds, Views gradients,
+                                       std::optional<uint32_t> checkpointInterval = {}) const;
     /// Bind a persistent tensor view as an expression. Its data is read when a consuming stage executes.
     HOTFISH_PUBLIC Expr input(const TensorView& view);
     /// Capture an expression in graph-owned storage before subsequent state updates.
@@ -454,10 +499,20 @@ public:
     HOTFISH_PUBLIC std::vector<StreamStep> linearize() const;
 
 private:
+    StreamGraph frozen() const;
     Sequence compileImpl(std::vector<StreamStep>* steps) const;
     friend class TensorStream;
     struct Impl;
     std::shared_ptr<Impl> impl;
+};
+
+/// A live read of a persistent buffer. Snapshot it before overwriting to retain its old value.
+struct State {
+    StreamGraph graph;
+    TensorView storage;
+    Expr value;
+    Expr snapshot() { return graph.snapshot(value); }
+    void update(const Expr& next) { graph.output(next, storage); }
 };
 
 /// A fixed-capacity tensor expression for one FIFO entry. Any number of consumers can reuse it.

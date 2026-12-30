@@ -147,6 +147,24 @@ The UCRT64 wheel includes the Hotfish DLL and Vulkan loader. Running Hotfish req
 
 ## Python bindings
 
+### C++-first API policy
+
+Implement shared functionality in the public C++ SDK under `include/hotfish/` and test it from C++ before exposing it to Python. This includes numerical operations, GPU scheduling, differentiation rules, importers and shader construction. Keep Python-specific argument conversion, ownership, operators, context managers and NumPy, PyTorch or TensorFlow integration in the adapters. Bindings use `hotfish::linalg` for math. They must neither include nor link GLM.
+
+| Feature | Public C++ headers |
+| --- | --- |
+| Camera matrices, quaternions, spline interpolation and weighted pins | `linalg.hpp`, `geometry.hpp`, `physics.hpp` |
+| Tetrahedral meshes and embedded surfaces | `physics.hpp` |
+| Ordered state updates, reverse mode and checkpointed rollouts | `tensor.hpp`, `rollout.hpp` |
+| Vertex blocks, surface contact, projection and rods | `vertex.hpp`, `surface.hpp` |
+| Particle queries and rigid coupling | `particles.hpp` |
+| URDF assemblies, depth and segmentation cameras | `robot.hpp` |
+| Compute, full-screen and material kernels | `shader_kernel.hpp` |
+
+Run `api_tests` for native examples. Compiled sequences retain graph temporaries. Keep externally bound buffers, solver objects and their owning resource groups alive through execution. In Python the bindings retain those dependencies for you.
+
+### Python modules
+
 - `hotfish.direct` exposes windows, render passes, subpasses, pipelines, buffers, and frame recording.
 - `hotfish.pyscene` loads and builds scene graphs and compiles them into render graphs.
 - `hotfish.geom` edits polygon and triangle meshes, runs solid Booleans, and builds spatial indices.

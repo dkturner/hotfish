@@ -8,6 +8,7 @@
 #define INC_HOTFISH_PHYSICS_HPP
 
 #include <array>
+#include <functional>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -142,6 +143,9 @@ struct FabricStrain {
                                        const tensor::Expr& coupling) const;
 };
 
+/// Evaluate a pin field at the Greville abscissae in u-fast order.
+HOTFISH_PUBLIC std::vector<float> surfaceWeights(const geom::BSplineSurface& panel,
+                                                 const std::function<float(double, double)>& field);
 /// Bilinearly sample a grayscale image at the control sites, with v=1 at the top.
 HOTFISH_PUBLIC std::vector<float> surfaceWeights(const geom::BSplineSurface& panel, std::span<const char> encodedImage);
 
@@ -159,6 +163,46 @@ struct SeamSettings {
     std::array<float, 2> rangeA{0, 1}, rangeB{0, 1};
     float stiffness = 5000, angle = 0, bendingStiffness = .01f;
     uint32_t samples = 0;
+};
+
+class Model;
+enum class DeformableBody : uint32_t;
+
+/// Oriented volume mesh with a boundary, element quality and barycentric render embedding.
+class TetrahedralMesh {
+public:
+    using Point = std::array<double, 3>;
+    using Face = std::array<uint32_t, 3>;
+    struct Embedding {
+        std::vector<Tetrahedron> indices;
+        std::vector<std::array<float, 4>> weights;
+    };
+    struct Surface {
+        std::unique_ptr<tensor::Tensor> positions, normals;
+        tensor::Sequence update;
+    };
+    HOTFISH_PUBLIC TetrahedralMesh(std::vector<Point> vertices, std::vector<Tetrahedron> cells,
+                                   double minQuality = 1e-4);
+    static HOTFISH_PUBLIC TetrahedralMesh box(Point size, std::array<uint32_t, 3> cells = {2, 2, 2}, Point origin = {});
+    static HOTFISH_PUBLIC TetrahedralMesh fromMesh(const geom::TriangleMesh&, double cellSize);
+    HOTFISH_PUBLIC TetrahedralMesh improveQuality(uint32_t iterations = 3) const;
+    HOTFISH_PUBLIC DeformableBody addTo(Model&, ElasticMaterial material = {}, Pose pose = {},
+                                        ContactMaterial contact = {}) const;
+    HOTFISH_PUBLIC std::vector<double> volumeRatios(std::span<const Point> positions) const;
+    HOTFISH_PUBLIC Embedding embed(std::span<const Point> points) const;
+    HOTFISH_PUBLIC Surface bindSurface(Device&, const tensor::TensorView&, const geom::TriangleMesh&) const;
+    const auto& vertices() const { return nodes; }
+    const auto& tetrahedra() const { return elements; }
+    const auto& boundary() const { return faces; }
+    const auto& volumes() const { return measures; }
+    double quality() const { return worst; }
+
+private:
+    std::vector<Point> nodes;
+    std::vector<Tetrahedron> elements;
+    std::vector<Face> faces;
+    std::vector<double> measures;
+    double worst = 1, width = 0;
 };
 
 /// Settings for the block descent solve and augmented-Lagrangian constraints.

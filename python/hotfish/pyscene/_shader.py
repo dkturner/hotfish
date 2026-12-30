@@ -4,13 +4,13 @@
 """Structured subgraphs shared by scene materials, full-screen passes and compute."""
 
 from contextlib import contextmanager
-from math import isfinite, prod
+from math import isfinite
 from operator import index
 from types import SimpleNamespace
 
 from .. import direct, float32, int32, uint32
 from .._hotfish import tensor
-from .._hotfish.pyscene import ShaderGraph as _MaterialGraph, ShaderValue
+from .._hotfish.pyscene import ShaderGraph as _MaterialGraph, ShaderValue, _ShaderKernel
 
 
 _FLOATS = ("float", "vec2", "vec3", "vec4")
@@ -21,9 +21,9 @@ class _Value:
     """A typed reference into one lexical scope of a shader."""
     _shader_local = True
 
-    def __init__(self, graph, kind, name):
-        self.graph, self.type, self.name = graph, kind, name
-        self.scope = graph._scopes[-1]
+    def __init__(self, graph, value):
+        self.graph, self._value = graph, value
+        self.type, self.name = value.type, value.name
 
     def __bool__(self):
         raise TypeError("use branch(), select() or when() for a shader condition")
@@ -37,9 +37,11 @@ class _Value:
         return getattr(self, "xyzw"[i % n])
 
     def __getattr__(self, name):
-        if self.type not in _FLOATS[1:] or not 1 <= len(name) <= 4 or not set(name) <= set("xyzw"[:int(self.type[-1])]):
-            raise AttributeError(name)
-        return self.graph._ref(_FLOATS[len(name)-1], self.graph._read(self).name + "." + name)
+        self.graph._read(self)
+        try:
+            return self.graph._wrap(self.graph._kernel.member(self._value, name))
+        except ValueError as exc:
+            raise AttributeError(name) from exc
 
     def _op(self, op, other, reverse=False):
         a, b = (other, self) if reverse else (self, other)
@@ -56,7 +58,7 @@ class _Value:
     def __mod__(self, x): return self._op("%", x)
     def __pow__(self, x): return self.graph.pow(self, x)
     def __rpow__(self, x): return self.graph.pow(x, self)
-    def __neg__(self): return self.graph._let(self.type, f"-({self.graph._read(self).name})")
+    def __neg__(self): return self.graph._wrap(self.graph._kernel.unary("-", self._value))
     def __abs__(self): return self.graph.abs(self)
     def __lt__(self, x): return self._op("<", x)
     def __gt__(self, x): return self._op(">", x)
@@ -66,7 +68,7 @@ class _Value:
     def __ne__(self, x): return self._op("!=", x)
     def __and__(self, x): return self._op("&&", x)
     def __or__(self, x): return self._op("||", x)
-    def __invert__(self): return self.graph._let("bool", "!" + self.graph._read(self, "bool").name)
+    def __invert__(self): return self.graph._wrap(self.graph._kernel.unary("!", self.graph._read(self, "bool")._value))
 
 
 def _view(source):
@@ -78,80 +80,39 @@ def _view(source):
 
 
 class _Storage:
-    def __init__(self, graph, view, kind, access):
-        self.graph, self.view, self.kind, self.access = graph, view, kind, access
-        width = 16 if kind == "vec4" else 4
-        if view.offset % width:
-            raise ValueError("unaligned shader storage")
-        self.offset = view.offset // width
-        self.name = f"@storage{len(graph._storage)}@"
-        graph._storage.append(self)
-
-    def _at(self, i):
-        return f"{self.name}[{self.offset} + {self.graph._read(i, 'int').name}]"
+    def __init__(self, graph, view, access):
+        modes = direct.ComputeAccess
+        if access not in ("read", "write", "update"):
+            raise ValueError("expected read, write or update access")
+        self.graph, self.kind, self.access = graph, _TYPES.get(view.dtype), access
+        mode = {"read": modes.READ, "write": modes.WRITE, "update": modes.READ_WRITE}[access]
+        self.slot = graph._kernel.storage(view, mode)
 
     def __getitem__(self, i):
-        if self.access == "write":
-            raise ValueError("cannot read write-only shader storage")
-        return self.graph._let(self.kind, self._at(i))
+        return self.graph._wrap(self.graph._kernel.load(self.slot, self.graph._read(i, "int")._value))
 
     def __setitem__(self, i, value):
-        if self.access == "read":
-            raise ValueError("cannot write read-only shader storage")
-        self.graph._emit(f"{self._at(i)} = {self.graph._read(value, self.kind).name};")
+        self._write(i, value, False)
+
+    def _write(self, i, value, atomic):
+        self.graph._kernel.store(self.slot, self.graph._read(i, "int")._value,
+                                 self.graph._read(value, self.kind)._value, atomic)
 
     def atomic_add(self, i, value):
         """Accumulate one integer without requiring floating point atomics."""
         if self.kind not in ("int", "uint") or self.access != "update":
             raise TypeError("atomic_add needs int32 or uint32 storage with update access")
-        self.graph._emit(f"atomicAdd({self._at(i)}, {self.graph._read(value, self.kind).name});")
+        self._write(i, value, True)
 
 
 class _Field:
     def __init__(self, graph, source, bounds):
         self.graph = graph
-        view = _view(source)
-        if view.dtype != float32 or len(view.shape) not in (3, 4):
-            raise ValueError("a field needs a float32 tensor shaped (z, y, x[, channels])")
-        channels = 1 if len(view.shape) == 3 else view.shape[3]
-        if channels not in range(1, 5) or min(view.shape) < 1:
-            raise ValueError("expected a nonempty field with 1 to 4 channels")
-        self.kind = _FLOATS[channels-1]
-        lo, hi = (tuple(map(float, corner)) for corner in bounds)
-        if len(lo) != 3 or len(hi) != 3 or not all(isfinite(a) and isfinite(b) and a < b for a, b in zip(lo, hi)):
-            raise ValueError("expected finite, ordered 3D field bounds")
-        sx, sy, sz = view.strides[2::-1]
-        packed = (channels == 4 and view.strides[3] == 1 and view.offset % 16 == 0
-                  and all(s % 4 == 0 for s in (sx, sy, sz)))
-        buf = graph._bind(view, "vec4" if packed else "float", "read")
-        unit = 4 if packed else 1
-
-        # Interpolate eight corners. Addressing uses the tensor's actual element
-        # strides, including channel stride and subview origin.
-        def corner(x, y, z):
-            at = f"{buf.offset}+{x}.x*{sx//unit}+{y}.y*{sy//unit}+{z}.z*{sz//unit}"
-            if packed or channels == 1:
-                return f"{buf.name}[{at}]"
-            parts = [f"{buf.name}[{at}+{c*view.strides[3]}]" for c in range(channels)]
-            return f"{self.kind}({', '.join(parts)})"
-
-        rows = [f"mix({corner('a', y, z)}, {corner('b', y, z)}, t.x)" for z in 'ab' for y in 'ab']
-        self.name = f"@block@sample{len(graph._helpers)}"
-        dims = tuple(v-1 for v in view.shape[2::-1])
-        graph._helpers.append(f"""
-{self.kind} {self.name}(vec3 p) {{
-    const ivec3 last = ivec3{dims};
-    vec3 uv = clamp((p - vec3{lo}) / (vec3{hi} - vec3{lo}), 0., 1.);
-    vec3 v = uv * vec3(last);
-    ivec3 a = ivec3(v), b = min(a + 1, last);
-    vec3 t = fract(v);
-    return mix(mix({rows[0]}, {rows[1]}, t.y), mix({rows[2]}, {rows[3]}, t.y), t.z);
-}}
-""")
+        self.field = graph._kernel.field(_view(source), bounds)
 
     def sample(self, position):
         """Read a trilinearly interpolated sample, clamped to the field bounds."""
-        return self.graph._call(self.name, self.kind, self.graph._read(position, "vec3"))
+        return self.graph._wrap(self.graph._kernel.sample(self.field, self.graph._read(position, "vec3")._value))
 
 
 class ShaderKernel:
@@ -162,41 +123,24 @@ class ShaderKernel:
     """
     def __init__(self, stage, domain=None, local_size=None):
         self.stage = stage
-        self._lines, self._storage, self._helpers, self._args = [], [], [], []
-        self._scopes = [object()]
-        self._serial = self._constants = 0
-        self._color = self._scene = None
-        if stage not in ("compute", "fullscreen", "scene"):
-            raise ValueError("unknown shader stage")
+        self._args = []
+        self.domain = _dimensions(domain) if stage == "compute" else (1, 1, 1)
+        self.local_size = _dimensions(local_size) if stage == "compute" else (1, 1, 1)
+        self._kernel = _ShaderKernel(stage, self.domain, self.local_size)
         if stage == "compute":
-            self.domain = _dimensions(domain)
-            self.local_size = _dimensions(local_size)
-            self.x, self.y, self.z = [self._ref("int", f"int(gl_GlobalInvocationID.{axis})") for axis in "xyz"]
+            self.x, self.y, self.z = (self._wrap(self._kernel.invocation(i)) for i in range(3))
         elif stage == "fullscreen":
-            self.pixel = self._ref("vec2", "gl_FragCoord.xy")
+            self.pixel = self._wrap(self._kernel.pixel())
 
-    def _ref(self, kind, name):
-        return _Value(self, kind, name)
-
-    def _name(self):
-        self._serial += 1
-        return f"v{self._serial}"
-
-    def _emit(self, line):
-        self._lines.append("    " * len(self._scopes) + line + "\n")
-
-    def _let(self, kind, expr):
-        name = self._name()
-        self._emit(f"{kind} {name} = {expr};")
-        return self._ref(kind, name)
+    def _wrap(self, value):
+        return _Value(self, value)
 
     def _read(self, x, kind=None):
         if isinstance(x, ShaderValue) and self.stage == "scene":
             self._args.append(x)
-            x = self._ref(x.type, f"arg{len(self._args)-1}")
+            x = self._wrap(self._kernel.argument(x.type))
         if isinstance(x, _Value):
-            if x.graph is not self or x.scope not in self._scopes:
-                raise ValueError("shader value belongs to another graph or a closed scope")
+            self._kernel.check(x._value)
             if kind and x.type != kind:
                 raise TypeError(f"expected {kind}, got {x.type}")
             return x
@@ -207,25 +151,26 @@ class ShaderKernel:
         if kind is None:
             kind = "bool" if isinstance(x, bool) else "float"
         if kind == "bool" and isinstance(x, bool):
-            return self._ref(kind, str(x).lower())
+            return self._wrap(self._kernel.boolean(x))
         if kind in ("uint", "int"):
             value = index(x)
             low = 0 if kind == "uint" else -(1 << 31)
             if not low <= value < low + (1 << 32):
                 raise ValueError(f"literal outside {kind} range")
-            return self._ref(kind, str(value) + ("u" if kind == "uint" else ""))
+            return self._wrap(self._kernel.unsigned_integer(value) if kind == "uint" else self._kernel.integer(value))
         if kind == "float" and isfinite(x):
-            return self._ref(kind, repr(float(x)))
+            return self._wrap(self._kernel.literal(float(x)))
         raise TypeError(f"expected a finite {kind} value")
 
-    def _call(self, fn, kind, *args):
-        return self._let(kind, f"{fn}({', '.join(self._read(a).name for a in args)})")
+    def _builtin(self, fn, *args):
+        values = [self._read(a)._value for a in args]
+        try:
+            return self._wrap(self._kernel.builtin(fn, values))
+        except ValueError as exc:
+            raise TypeError(str(exc)) from exc
 
     def _vector(self, n, args):
-        values = [self._read(a) for a in args]
-        if any(v.type not in _FLOATS for v in values) or sum(_FLOATS.index(v.type)+1 for v in values) != n:
-            raise TypeError(f"expected {n} floating point components")
-        return self._call(f"vec{n}", f"vec{n}", *values)
+        return self._builtin(f"vec{n}", *args)
 
     def vec2(self, *args): return self._vector(2, args)
     def vec3(self, *args): return self._vector(3, args)
@@ -236,10 +181,7 @@ class ShaderKernel:
     def _cast(self, kind, x):
         if kind in ("int", "uint") and isinstance(x, int):
             return self._read(x, kind)
-        value = self._read(x)
-        if value.type not in ("float", "int", "uint", "bool"):
-            raise TypeError("expected a scalar to convert")
-        return self._call(kind, kind, value)
+        return self._builtin(kind, x)
 
     def float(self, x): return self._cast("float", x)
     def int(self, x): return self._cast("int", x)
@@ -248,33 +190,22 @@ class ShaderKernel:
     def _common(self, *args):
         integer = next((a.type for a in args if isinstance(a, _Value) and a.type in ("int", "uint")), None)
         values = [self._read(a, integer) for a in args]
-        types = {a.type for a in values} - {"float"}
-        if len(types) > 1 or "bool" in types:
-            raise TypeError("incompatible numeric shader operands")
-        kind = next(iter(types), "float")
-        return kind, [self._ref(kind, f"{kind}({a.name})") if a.type != kind else a for a in values]
+        return values
 
     def _binary(self, op, a, b):
         if op in ("&&", "||") or (op in ("==", "!=") and getattr(a, "type", None) == "bool"):
-            kind = "bool"
-            a, b = self._read(a, kind), self._read(b, kind)
+            a, b = self._read(a, "bool"), self._read(b, "bool")
         else:
-            kind, (a, b) = self._common(a, b)
-            if op in ("==", "!=", "<", ">", "<=", ">="):
-                if kind in _FLOATS[1:]:
-                    raise TypeError("expected scalar comparison")
-                kind = "bool"
-            elif op == "%" and kind not in ("int", "uint"):
-                raise TypeError("use mod() with floating point operands")
-        return self._let(kind, f"{a.name} {op} {b.name}")
+            a, b = self._common(a, b)
+            if "bool" in (a.type, b.type):
+                raise TypeError("incompatible numeric shader operands")
+        try:
+            return self._wrap(self._kernel.binary(op, a._value, b._value))
+        except ValueError as exc:
+            raise TypeError(str(exc)) from exc
 
     def _math(self, fn, *args):
-        kind, values = self._common(*args)
-        if kind not in _FLOATS and fn not in ("min", "max", "clamp", "abs"):
-            raise TypeError(f"{fn} expects floating point operands")
-        if kind == "uint" and fn == "abs":
-            return values[0]
-        return self._call(fn, kind, *values)
+        return self._builtin(fn, *self._common(*args))
 
     def min(self, a, b): return self._math("min", a, b)
     def max(self, a, b): return self._math("max", a, b)
@@ -294,57 +225,39 @@ class ShaderKernel:
     def round(self, x): return self._math("round", x)
     def fract(self, x): return self._math("fract", x)
 
-    def _geometry(self, fn, *args):
-        values = [self._read(v) for v in args]
-        kind = values[0].type
-        if kind not in _FLOATS[1:] or any(v.type != kind for v in values):
-            raise TypeError(f"{fn} expects matching vectors")
-        return self._call(fn, "float" if fn in ("dot", "length") else kind, *values)
-
-    def normalize(self, x): return self._geometry("normalize", x)
-    def length(self, x): return self._geometry("length", x)
-    def dot(self, a, b): return self._geometry("dot", a, b)
-    def cross(self, a, b): return self._call("cross", "vec3", self._read(a, "vec3"), self._read(b, "vec3"))
-    def reflect(self, d, n): return self._geometry("reflect", d, n)
+    def normalize(self, x): return self._builtin("normalize", x)
+    def length(self, x): return self._builtin("length", x)
+    def dot(self, a, b): return self._builtin("dot", a, b)
+    def cross(self, a, b): return self._builtin("cross", a, b)
+    def reflect(self, d, n): return self._builtin("reflect", d, n)
 
     def refract(self, direction, normal, eta):
         """Snell transmission, returning zero on total internal reflection."""
-        return self._call("refract", "vec3", self._read(direction, "vec3"), self._read(normal, "vec3"),
-                          self._read(eta, "float"))
+        return self._wrap(self._kernel.refract(self._read(direction, "vec3")._value,
+                                               self._read(normal, "vec3")._value, self._read(eta, "float")._value))
 
     def fresnel(self, cos_theta, ior_from, ior_to):
         """Schlick reflectance for a dielectric interface."""
-        a, b = self._read(ior_from, "float"), self._read(ior_to, "float")
-        f = (a-b)/(a+b)
-        return self.mix(f*f, 1., self.pow(1. - self.clamp(cos_theta, 0., 1.), 5.))
+        return self._wrap(self._kernel.fresnel(*(self._read(v, "float")._value
+                                                 for v in (cos_theta, ior_from, ior_to))))
 
     def ray(self, origin, direction):
         return SimpleNamespace(origin=self._read(origin, "vec3"), direction=self._read(direction, "vec3"))
 
-    def _use_scene(self, scene, mask):
-        if not isinstance(scene, direct.RayScene):
-            raise TypeError("expected a ray scene")
-        if self._scene is not None and scene is not self._scene:
-            raise ValueError("all queries in a shader must use the same ray scene")
-        if not 0 <= index(mask) <= 255:
-            raise ValueError("expected an 8-bit visibility mask")
-        self._scene = scene
-        return self._read(mask, "uint")
-
     def trace(self, scene, ray, t_min=.0001, t_max=1e30, mask=255):
         """Trace an inline ray, including inside loops and conditional branches."""
-        result = self._call("hfTrace", "HfHit", self._read(ray.origin, "vec3"),
-                            self._read(ray.direction, "vec3"), self._read(t_min, "float"),
-                            self._read(t_max, "float"), self._use_scene(scene, mask))
-        fields = {name: self._ref("vec3", f"{result.name}.{name}") for name in ("position", "normal", "barycentric")}
-        fields["shading_normal"] = self._ref("vec3", f"{result.name}.shadingNormal")
-        for name in ("distance", "instance", "material", "primitive", "hit"):
-            fields[name] = self._ref("float", f"{result.name}.{name}")
-        return SimpleNamespace(**fields, front_facing=self._ref("float", f"{result.name}.frontFacing"))
+        result = self._kernel.trace(scene, self._read(ray.origin, "vec3")._value,
+                                    self._read(ray.direction, "vec3")._value, self._read(t_min, "float")._value,
+                                    self._read(t_max, "float")._value, index(mask))
+        names = ("position", "normal", "barycentric", "distance", "instance", "material", "primitive", "hit")
+        fields = {name: self._wrap(self._kernel.member(result, name)) for name in names}
+        return SimpleNamespace(**fields, shading_normal=self._wrap(self._kernel.member(result, "shadingNormal")),
+                               front_facing=self._wrap(self._kernel.member(result, "frontFacing")))
 
     def visible(self, scene, origin, target, epsilon=.0001, mask=255):
-        return self._call("hfVisible", "float", self._read(origin, "vec3"), self._read(target, "vec3"),
-                          self._read(epsilon, "float"), self._use_scene(scene, mask))
+        return self._wrap(self._kernel.visible(scene, self._read(origin, "vec3")._value,
+                                               self._read(target, "vec3")._value,
+                                               self._read(epsilon, "float")._value, index(mask)))
 
     def _condition(self, condition):
         # ShaderGraph exposes ray hit and visibility flags as floats.
@@ -356,88 +269,68 @@ class ShaderKernel:
     def select(self, condition, yes, no):
         """Choose between two already computed values."""
         test = self._condition(condition)
-        kind, (a, b) = self._common(yes, no)
-        return self._let(kind, f"{test.name} ? {a.name} : {b.name}")
+        a, b = self._common(yes, no)
+        return self._wrap(self._kernel.select(test._value, a._value, b._value))
 
     @contextmanager
-    def _scope(self, header):
-        self._emit(header + " {")
-        self._scopes.append(object())
+    def when(self, condition):
+        """Guard side effects such as writes and atomic additions."""
+        self._kernel.begin_when(self._condition(condition)._value)
         try:
             yield
         finally:
-            self._scopes.pop()
-            self._emit("}")
-
-    def when(self, condition):
-        """Guard side effects such as writes and atomic additions."""
-        return self._scope(f"if ({self._condition(condition).name})")
+            self._kernel.end()
 
     def for_range(self, first, stop, body):
         """Emit a GPU loop over a half-open integer interval."""
-        start, end = self._read(first, "int"), self._read(stop, "int")
-        name = self._name()
-        with self._scope(f"for (int {name}={start.name}; {name}<{end.name}; ++{name})"):
-            body(self._ref("int", name))
+        self._kernel.for_range(self._read(first, "int")._value, self._read(stop, "int")._value,
+                               lambda v: body(self._wrap(v)))
 
     def branch(self, condition, yes, no):
         """Execute just one of two subgraphs returning matching values or tuples."""
-        at = len(self._lines)
-        with self.when(condition):
+        left = None
+        types = []
+
+        def first():
+            nonlocal left
             left = yes()
             values = [self._read(x) for x in _items(left)]
-            names = [self._name() for _ in values]
-            for name, v in zip(names, values):
-                self._emit(f"{name} = {v.name};")
-        with self._scope("else"):
+            types.extend(v.type for v in values)
+            return [v._value for v in values]
+
+        def second():
             right = no()
-            if isinstance(left, tuple) != isinstance(right, tuple) or len(_items(right)) != len(values):
+            if isinstance(left, tuple) != isinstance(right, tuple) or len(_items(right)) != len(types):
                 raise TypeError("branch results have different structures")
-            for name, v, other in zip(names, values, _items(right)):
-                self._emit(f"{name} = {self._read(other, v.type).name};")
-        result = []
-        for name, v in zip(names, values):
-            self._lines.insert(at, "    " * len(self._scopes) + f"{v.type} {name};\n")
-            result.append(self._ref(v.type, name))
-        return _restore(left, result)
+            return [self._read(v, kind)._value for v, kind in zip(_items(right), types)]
+
+        result = self._kernel.branch(self._condition(condition)._value, first, second)
+        return _restore(left, list(map(self._wrap, result)))
 
     def iterate(self, initial, body, condition=None, *, max_iterations):
         """Carry a value or tuple through a bounded loop. Test before each step."""
         count = index(max_iterations)
         if not 0 <= count <= 0x7fffffff:
             raise ValueError("expected a nonnegative 32-bit iteration limit")
-        state = [self._let(v.type, v.name) for v in map(self._read, _items(initial))]
-        i = self._name()
-        with self._scope(f"for (int {i}=0; {i}<{count}; ++{i})"):
-            current = _restore(initial, [self._ref(v.type, v.name) for v in state])
-            if condition is not None:
-                test = self._condition(condition(current))
-                self._emit(f"if (!{test.name}) break;")
-            new = body(current)
+        state = [self._read(x)._value for x in _items(initial)]
+
+        def restore(values):
+            return _restore(initial, list(map(self._wrap, values)))
+
+        def step(values):
+            new = body(restore(values))
             if isinstance(initial, tuple) != isinstance(new, tuple) or len(_items(new)) != len(state):
                 raise TypeError("loop state changed structure")
-            # Snapshot all right-hand sides before updating any carried value.
-            next_state = [self._let(v.type, self._read(x, v.type).name) for v, x in zip(state, _items(new))]
-            for v, x in zip(state, next_state):
-                self._emit(f"{v.name} = {x.name};")
-        return _restore(initial, state)
+            return [self._read(x, v.type)._value for v, x in zip(state, _items(new))]
 
-    def _bind(self, view, kind, access):
-        if access not in ("read", "write", "update") or (access != "read" and self.stage != "compute"):
-            raise ValueError("only compute storage supports write and update access")
-        for buf in self._storage:
-            if buf.view.buffer is view.buffer and buf.view.offset == view.offset and buf.kind == kind:
-                if buf.access != access:
-                    raise ValueError("bind storage once with update access for reads and writes")
-                return buf
-        return _Storage(self, view, kind, access)
+        def test(values):
+            return self._condition(condition(restore(values)))._value
+
+        return restore(self._kernel.iterate(state, count, step, test if condition is not None else None))
 
     def storage(self, source, access="read"):
         """Bind a contiguous 32-bit tensor for flat indexed reads and writes."""
-        view = _view(source)
-        if view.dtype not in _TYPES or any(s != prod(view.shape[i+1:]) for i, s in enumerate(view.strides)):
-            raise ValueError("storage needs a contiguous float32, int32 or uint32 tensor")
-        return self._bind(view, _TYPES[view.dtype], access)
+        return _Storage(self, _view(source), access)
 
     def field(self, source, bounds):
         """Bind a scalar or vector field with world-space lower and upper bounds."""
@@ -445,56 +338,23 @@ class ShaderKernel:
 
     def uniform(self, width=1):
         """Reserve one to four consecutive floats in the push constants."""
-        if self.stage == "scene" or width not in range(1, 5):
+        if width not in range(1, 5):
             raise ValueError("expected 1 to 4 push constants in a standalone graph")
-        start = self._constants
-        self._constants += width
-        parts = [self._ref("float", f"pc.data[{start+i}]") for i in range(width)]
-        return parts[0] if width == 1 else self._vector(width, parts)
+        return self._wrap(self._kernel.uniform(width))
 
     def pack_unorm4x8(self, rgba):
-        return self._call("packUnorm4x8", "uint", self._read(rgba, "vec4"))
+        return self._builtin("packUnorm4x8", rgba)
 
     def fragment(self, color):
-        if self.stage != "fullscreen" or self._color is not None or len(self._scopes) != 1:
-            raise ValueError("expected a single top-level full-screen fragment output")
-        self._color = self._read(color, "vec4")
+        self._kernel.fragment(self._read(color, "vec4")._value)
 
     def glsl(self):
         """Generate the standalone shader, including dispatch bounds checks."""
-        if self.stage == "scene" or len(self._scopes) != 1:
-            raise ValueError("expected a complete standalone shader")
-        pre = "#version 450\n"
-        if self._scene is not None:
-            pre = "#version 460\n" + self._scene.glsl(binding=len(self._storage))
-        if self._constants:
-            pre += f"layout(push_constant) uniform Constants {{ float data[{self._constants}]; }} pc;\n"
-        body = "".join(self._helpers) + "void main() {\n"
-        if self.stage == "compute":
-            x, y, z = self.local_size
-            pre += f"layout(local_size_x={x}, local_size_y={y}, local_size_z={z}) in;\n"
-            body += f"    if (any(greaterThanEqual(gl_GlobalInvocationID, uvec3{self.domain}))) return;\n"
-        elif self._color is None:
-            raise ValueError("missing full-screen fragment output")
-        else:
-            pre += "layout(location=0) out vec4 color;\n"
-        body += "".join(self._lines)
-        if self._color is not None:
-            body += f"    color = {self._color.name};\n"
-        for i, buf in enumerate(self._storage):
-            qualifier = {"read": "readonly", "write": "writeonly", "update": ""}[buf.access]
-            pre += f"layout(std430, binding={i}) {qualifier} buffer Input{i} {{ {buf.kind} data{i}[]; }};\n"
-            body = body.replace(buf.name, f"data{i}")
-        return pre + body.replace("@block@", "hf_") + "}\n"
+        return self._kernel.glsl()
 
     def compile(self, device, target=None):
         """Compile a compute dispatch or a full-screen draw for the given device."""
-        source = self.glsl()
-        if self.stage == "compute":
-            if target is not None:
-                raise ValueError("compute shaders do not take a render target")
-            return _Dispatch(self, device, source)
-        return _Fullscreen(self, device, source, target)
+        return self._kernel.compile(device, target)
 
 
 def _items(x):
@@ -512,64 +372,6 @@ def _dimensions(values):
     if not 1 <= len(dims) <= 3 or min(dims) <= 0 or max(dims) > 0x7fffffff:
         raise ValueError("expected one to three positive 32-bit dimensions")
     return dims + (1,) * (3 - len(dims))
-
-
-class _Dispatch:
-    def __init__(self, graph, device, source):
-        shader = direct.Shader.compile(source, direct.ShaderType.COMPUTE)
-        modes = direct.ComputeAccess
-        access = {"read": modes.READ, "write": modes.WRITE, "update": modes.READ_WRITE}
-        self.bindings = [direct.ComputeBinding(buf.view.buffer, access[buf.access]) for buf in graph._storage]
-        if graph._scene is not None:
-            self.bindings.append(direct.ComputeBinding(graph._scene.buffer, modes.READ))
-        self.pipeline = device.add_compute_pipeline(shader, len(self.bindings), 4 * graph._constants)
-        self.groups = tuple((n+k-1)//k for n, k in zip(graph.domain, graph.local_size))
-
-    def run(self, device, constants=b""):
-        device.dispatch(self.pipeline, self.bindings, self.groups, constants)
-
-    def append(self, sequence, constants=b""):
-        sequence.append_dispatch(self.pipeline, self.bindings, self.groups, constants)
-
-
-class _Fullscreen:
-    _vertex = """#version 450
-void main() {
-    vec2 uv = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
-    gl_Position = vec4(2.*uv-1.,0.,1.);
-}
-"""
-
-    def __init__(self, graph, device, source, target):
-        builder = device.add_pipeline()
-        builder.vertex_shader(direct.Shader.compile(self._vertex, direct.ShaderType.VERTEX))
-        builder.fragment_shader(direct.Shader.compile(source, direct.ShaderType.FRAGMENT))
-        self.constant_bytes = 4 * graph._constants
-        self.descriptors = None
-        if graph._storage or graph._scene is not None:
-            bindings = device.add_descriptor_set()
-            for buf in graph._storage:
-                bindings.add_data(buf.view.buffer, buf.view.buffer.size, 0)
-            if graph._scene is not None:
-                storage = graph._scene.buffer
-                bindings.add_data(storage, storage.size, 0)
-            self.descriptors = bindings.create()
-            builder.add_descriptor_set(self.descriptors)
-        if graph._constants:
-            builder.add_push_constants(self.constant_bytes)
-        builder.depth_test(False)
-        builder.backface_cull(False)
-        self.pipeline = builder.attach(device if target is None else target)
-
-    def draw(self, frame, constants=b""):
-        if memoryview(constants).nbytes != self.constant_bytes:
-            raise ValueError(f"expected {self.constant_bytes} bytes of push constants")
-        frame.pipeline(self.pipeline)
-        if self.descriptors is not None:
-            frame.descriptor_set(0, self.descriptors)
-        if self.constant_bytes:
-            frame.push_constants(constants)
-        frame.draw_vertices(3)
 
 
 class _SceneField:
@@ -604,10 +406,7 @@ class ShaderGraph(_MaterialGraph):
             values = [g._read(x) for x in _items(result)]
             if not values or any(v.type not in _FLOATS for v in values):
                 raise TypeError("scene subgraphs must return floats or vectors")
-            for i, v in enumerate(values):
-                g._emit(f"{v.type} out{i} = {v.name};")
-            outputs = self._block(g._args, [v.type for v in values], "".join(g._lines), "".join(g._helpers),
-                                  [(b.view.buffer, b.kind) for b in g._storage], g._scene)
+            outputs = self._block(g._kernel, g._args, [v._value for v in values])
             return _restore(result, outputs)
         finally:
             self._active = None

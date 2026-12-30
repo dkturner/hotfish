@@ -4,8 +4,6 @@
 #include "bindings.hpp"
 
 #include <hotfish/linalg.hpp>
-#include <glm/gtc/matrix_transform.hpp>
-#include <glm/gtc/quaternion.hpp>
 #include <pybind11/operators.h>
 
 namespace hotfish::python {
@@ -39,16 +37,6 @@ auto bindVector(py::module_& module, const char* name) {
             return py::buffer_info(&v.x, sizeof(float), py::format_descriptor<float>::format(),
                                    1, {Size}, {sizeof(float)});
         });
-}
-
-glm::vec3 toGlm(const Vec3f& v) { return {v.x, v.y, v.z}; }
-glm::vec4 toGlm(const Vec4f& v) { return {v.x, v.y, v.z, v.w}; }
-glm::quat toGlmQuaternion(const Vec4f& q) { return {q.w, q.x, q.y, q.z}; }
-Vec4f toHotfish(const glm::vec4& v) { return {v.x, v.y, v.z, v.w}; }
-Vec4f toHotfish(const glm::quat& q) { return {q.x, q.y, q.z, q.w}; }
-glm::mat4 toGlm(const Mat4f& m) { return {toGlm(m[0]), toGlm(m[1]), toGlm(m[2]), toGlm(m[3])}; }
-Mat4f toHotfish(const glm::mat4& m) {
-    return {toHotfish(m[0]), toHotfish(m[1]), toHotfish(m[2]), toHotfish(m[3])};
 }
 
 } // namespace
@@ -89,26 +77,20 @@ void bindLinalg(py::module_& root) {
                                    2, {4, 4}, {sizeof(Vec4f), sizeof(float)});
         });
 
-    module.def("look_at", [](const Vec3f& eye, const Vec3f& target, const Vec3f& up) {
-        return toHotfish(glm::lookAtRH(toGlm(eye), toGlm(target), toGlm(up)));
-    }, py::arg("eye"), py::arg("target"), py::arg("up"));
-    module.def("perspective", [](float fov, float aspect, float nearPlane, float farPlane) {
-        return toHotfish(glm::perspectiveRH_NO(fov, aspect, nearPlane, farPlane));
-    }, "Build a right-handed projection with clip depth in [-1, 1].",
-       py::arg("fov_radians"), py::arg("aspect"), py::arg("near"), py::arg("far"));
-    module.def("inverse", [](const Mat4f& m) { return toHotfish(glm::inverse(toGlm(m))); }, py::arg("matrix"));
+    module.def("look_at", &linalg::lookAt, py::arg("eye"), py::arg("target"), py::arg("up"));
+    module.def("perspective", &linalg::perspective, "Build a right-handed projection with clip depth in [-1, 1].",
+               py::arg("fov_radians"), py::arg("aspect"), py::arg("near"), py::arg("far"));
+    module.def("inverse", py::overload_cast<const Mat4f&>(&linalg::inverse), py::arg("matrix"));
     module.def("translation", [](const Vec3f& v) { return linalg::translate(Mat4f::I(), v.x, v.y, v.z); },
                py::arg("offset"));
     module.def("rotation_from_axis_angle", [](const Vec3f& axis, float angle) {
         return linalg::rotationFromAxisAngle(axis.x, axis.y, axis.z, angle);
     }, py::arg("axis"), py::arg("angle_radians"));
-    module.def("quaternion_from_rotation", [](const Mat4f& m) { return toHotfish(glm::quat_cast(toGlm(m))); },
+    module.def("quaternion_from_rotation", &linalg::quaternionFromRotation,
                "Convert a rotation matrix to an (x, y, z, w) quaternion.", py::arg("matrix"));
-    module.def("rotation_from_quaternion", [](const Vec4f& q) { return linalg::rotationFromQuaternion(q); },
-               py::arg("quaternion"));
-    module.def("slerp", [](const Vec4f& a, const Vec4f& b, float t) {
-        return toHotfish(glm::slerp(toGlmQuaternion(a), toGlmQuaternion(b), t));
-    }, "Interpolate two unit quaternions stored as (x, y, z, w).", py::arg("a"), py::arg("b"), py::arg("t"));
+    module.def("rotation_from_quaternion", [](const Vec4f& q) { return linalg::rotationFromQuaternion(q); }, py::arg("quaternion"));
+    module.def("slerp", &linalg::slerp, "Interpolate two unit quaternions stored as (x, y, z, w).",
+               py::arg("a"), py::arg("b"), py::arg("t"));
 }
 
 } // namespace hotfish::python

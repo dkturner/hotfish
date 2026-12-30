@@ -9,7 +9,7 @@ if(MINGW)
 endif()
 find_package(EXPAT MODULE REQUIRED)
 # Other dependencies can put a different expat.h ahead of the system headers.
-set_source_files_properties(canvas.cc PROPERTIES
+set_source_files_properties(canvas.cc urdf.cc PROPERTIES
     COMPILE_DEFINITIONS "HOTFISH_EXPAT_HEADER=\"${EXPAT_INCLUDE_DIR}/expat.h\"")
 
 set(hotfish_SOURCES
@@ -41,10 +41,19 @@ set(hotfish_SOURCES
     semaphore.cc
     tensor_program.cc
     tensor_stream.cc
+    tensor_graph.cc
+    rollout.cc
     tensor_sdf.cc
     tensor_sdf.comp
     physics.cc
     physics_fabric.cc
+    shader_kernel.cc
+    tetrahedral.cc
+    surface.cc
+    particles.cc
+    robot.cc
+    urdf.cc
+    vertex.cc
     physics_fabric.comp
     spline_sample.comp
     physics_sdf.cc

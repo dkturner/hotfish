@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #define HOTFISH_SAUCE
 #include <pybind11/stl.h>
+#include <pybind11/functional.h>
+#include <pybind11/numpy.h>
 
 #include <hotfish/physics.hpp>
 
@@ -23,9 +25,21 @@ PanelEdge edge(const std::string& e) {
 }
 
 Values field(const Model& model, DeformableBody body, py::object weight, py::object weights, py::object map) {
-    return py::module_::import("hotfish.physics._fabric")
-        .attr("surface_weights")(model.panel(body), weight, weights, map)
-        .cast<Values>();
+    const auto& panel = model.panel(body);
+    if (int(!weight.is_none()) + int(!weights.is_none()) + int(!map.is_none()) > 1)
+        throw py::value_error("specify only one of weight, weights or weight_map");
+    if (!map.is_none()) {
+        py::bytes encoded = py::module_::import("pathlib").attr("Path")(map).attr("read_bytes")();
+        return surfaceWeights(panel, encoded.cast<std::string>());
+    }
+    if (PyCallable_Check(weight.ptr()))
+        return surfaceWeights(panel, weight.cast<std::function<float(double, double)>>());
+    const auto [nu, nv] = panel.shape();
+    if (weights.is_none()) return Values(nu * nv, weight.is_none() ? 1.f : weight.cast<float>());
+    py::array_t<float, py::array::c_style | py::array::forcecast> a(weights);
+    if (!(a.ndim() == 1 && a.size() == nu * nv) && !(a.ndim() == 2 && a.shape(0) == nv && a.shape(1) == nu))
+        throw py::value_error("weights must have shape (nv,nu) or (nv*nu,)");
+    return Values(a.data(), a.data() + a.size());
 }
 
 using Coefficient = std::variant<float, tensor::Expr>;
@@ -37,10 +51,6 @@ tensor::Expr expr(const Coefficient& c) {
 
 void bindFabric(py::module_& module, py::class_<Model>& model, py::class_<World>& world) {
     using namespace py::literals;
-    module.def("_surface_weights", [](const geom::BSplineSurface& s, py::bytes image) {
-        std::string bytes = image;
-        return surfaceWeights(s, bytes);
-    });
     using F = FabricMaterial;
     py::class_<F>(module, "FabricMaterial",
                   "Orthotropic membrane moduli in N/m, bending rigidity in N m and density in kg/m².")

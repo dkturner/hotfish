@@ -9,6 +9,7 @@
 
 #include <cmath>
 #include <limits>
+#include <stdexcept>
 #include <hotfish/platform.hpp>
 
 namespace hotfish {
@@ -964,6 +965,101 @@ HOTFISH_CUDASHAREDFN inline Matrix translate(const Matrix& mat, float x, float y
                 mat[2][2] + mat[2][3] * z, mat[2][3], mat[3][0] + mat[3][3] * x,
                 mat[3][1] + mat[3][3] * y, mat[3][2] + mat[3][3] * z,
                 mat[3][3]);
+}
+
+/// Right-handed world-to-camera transform. The camera looks along negative Z.
+HOTFISH_CUDASHAREDFN inline Mat4f lookAt(const Vec3f& eye, const Vec3f& target, const Vec3f& up) {
+    const auto f = normalize(target - eye);
+    const auto r = normalize(cross(f, up));
+    const auto u = cross(r, f);
+    return {
+        {r.x, u.x, -f.x, 0}, {r.y, u.y, -f.y, 0}, {r.z, u.z, -f.z, 0}, {-dot(r, eye), -dot(u, eye), dot(f, eye), 1}};
+}
+
+/// Right-handed projection with vertical field of view in radians and clip depth in [-1, 1].
+HOTFISH_CUDASHAREDFN inline Mat4f perspective(float fovRadians, float aspect, float nearPlane, float farPlane) {
+    const float scale = 1 / std::tan(fovRadians * .5f);
+    const float dz = nearPlane - farPlane;
+    return {{scale / aspect, 0, 0, 0},
+            {0, scale, 0, 0},
+            {0, 0, (farPlane + nearPlane) / dz, -1},
+            {0, 0, 2 * farPlane * nearPlane / dz, 0}};
+}
+
+/// Invert an arbitrary 4x4 matrix by pivoted row elimination. Leave result unchanged on failure.
+HOTFISH_CUDASHAREDFN inline bool inverse(const Mat4f& matrix, Mat4f& result) noexcept {
+    double a[4][8]{};
+    for (int i = 0; i < 4; ++i) {
+        for (int j = 0; j < 4; ++j) a[i][j] = matrix[j][i];
+        a[i][4 + i] = 1;
+    }
+    for (int i = 0; i < 4; ++i) {
+        int pivot = i;
+        for (int r = i + 1; r < 4; ++r)
+            if (std::abs(a[r][i]) > std::abs(a[pivot][i])) pivot = r;
+        if (a[pivot][i] == 0) return false;
+        const double divisor = a[pivot][i];
+        for (int j = i; j < 8; ++j) {
+            const double v = a[pivot][j];
+            a[pivot][j] = a[i][j];
+            a[i][j] = v / divisor;
+        }
+        for (int r = 0; r < 4; ++r)
+            if (r != i) {
+                const double factor = a[r][i];
+                for (int j = i; j < 8; ++j) a[r][j] -= factor * a[i][j];
+            }
+    }
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j) result[j][i] = float(a[i][4 + j]);
+    return true;
+}
+
+/// Return the inverse or throw std::invalid_argument for a singular matrix.
+inline Mat4f inverse(const Mat4f& matrix) {
+    Mat4f result;
+    if (!inverse(matrix, result)) throw std::invalid_argument("singular 4x4 matrix");
+    return result;
+}
+
+/// Extract an XYZW quaternion from the orthonormal rotation block, ignoring translation.
+HOTFISH_CUDASHAREDFN inline Vec4f quaternionFromRotation(const Mat4f& m) {
+    // Select the largest component to avoid cancellation at half turns.
+    const float trace = m[0][0] + m[1][1] + m[2][2];
+    int i = 3;
+    float best = trace;
+    for (int j = 0; j < 3; ++j) {
+        const float score = 2 * m[j][j] - trace;
+        if (score > best) {
+            best = score;
+            i = j;
+        }
+    }
+    Vec4f q;
+    q[i] = .5f * std::sqrt(1 + best);
+    const float s = .25f / q[i];
+    if (i == 3) {
+        for (int j = 0; j < 3; ++j) {
+            const int k = (j + 1) % 3, l = (j + 2) % 3;
+            q[j] = (m[k][l] - m[l][k]) * s;
+        }
+    } else {
+        const int j = (i + 1) % 3, k = (i + 2) % 3;
+        q[j] = (m[i][j] + m[j][i]) * s;
+        q[k] = (m[i][k] + m[k][i]) * s;
+        q.w = (m[j][k] - m[k][j]) * s;
+    }
+    return q;
+}
+
+/// Interpolate unit XYZW quaternions along the shorter arc.
+HOTFISH_CUDASHAREDFN inline Vec4f slerp(const Vec4f& a, const Vec4f& b, float t) {
+    const float d = dot(a, b);
+    const Vec4f end = d < 0 ? -b : b;
+    const float c = std::abs(d);
+    if (c > 1 - std::numeric_limits<float>::epsilon()) return (1 - t) * a + t * end;
+    const float angle = std::acos(c);
+    return (std::sin((1 - t) * angle) * a + std::sin(t * angle) * end) / std::sin(angle);
 }
 
 /// @brief Integer 2-vector (a pair of indices)

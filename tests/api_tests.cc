@@ -1,0 +1,141 @@
+// Copyright (c) 2026 David Turner
+// SPDX-License-Identifier: Apache-2.0
+
+#include <hotfish/particles.hpp>
+#include <hotfish/robot.hpp>
+#include <hotfish/rollout.hpp>
+#include <hotfish/shader_kernel.hpp>
+#include <hotfish/surface.hpp>
+#include <iostream>
+#include <numeric>
+#include <stdexcept>
+
+using namespace hotfish;
+using namespace hotfish::tensor;
+using namespace hotfish::physics;
+
+namespace {
+void check(bool ok, const char* message) {
+    if (!ok) throw std::runtime_error(message);
+}
+
+void set(Tensor& tensor, float x) {
+    tensor.view().region().buffer->setData(0, reinterpret_cast<const char*>(&x), sizeof x);
+}
+
+float get(const Tensor& tensor, size_t index = 0) {
+    float x;
+    tensor.view().region().buffer->getData(index * sizeof x, reinterpret_cast<char*>(&x), sizeof x);
+    return x;
+}
+
+void geometry() {
+    auto panel = geom::BSplineSurface::rectangle(1, 1);
+    auto field = surfaceWeights(panel, [](double u, double v) { return float((u + v) * .5); });
+    auto basis = panel.basis(std::array<std::array<float, 2>, 2>{{{0, 0}, {.5f, .5f}}});
+    auto samples = basis.apply<float>(field);
+    check(samples.size() == 2 && samples[0] == 0 && std::abs(samples[1] - .5f) < 1e-6f, "Greville field");
+    auto forces = basis.transposeApply<float>(samples);
+    check(std::abs(std::inner_product(forces.begin(), forces.end(), field.begin(), 0.f) - .25f) < 1e-6f,
+          "virtual work");
+    check(std::abs(basis.du.apply<float>(field)[1] - .5f) < 1e-6f, "partial derivative");
+
+    auto mesh = TetrahedralMesh::box({1, 1, 1});
+    check(mesh.tetrahedra().size() == 48 && mesh.boundary().size() == 48, "oriented grid");
+    auto ratios = mesh.volumeRatios(mesh.vertices());
+    for (double ratio : ratios) check(std::abs(ratio - 1) < 1e-10, "rest volume");
+    TetrahedralMesh::Point point{.12, .68, .45};
+    auto e = mesh.embed(std::span(&point, 1));
+    for (int axis = 0; axis < 3; axis++) {
+        double value = 0;
+        for (int j = 0; j < 4; j++) value += mesh.vertices()[e.indices[0][j]][axis] * e.weights[0][j];
+        check(std::abs(value - point[axis]) < 1e-6, "embedded point");
+    }
+}
+
+void reverse(Device& device) {
+    Tensor x(device, {1}, BufferUsageFlag::Shared), seed(device, {1}, BufferUsageFlag::Shared),
+        dx(device, {1}, BufferUsageFlag::Shared);
+    set(x, 2);
+    set(seed, 1);
+    auto sequence = [&] {
+        StreamGraph graph(device), body(device);
+        auto state = body.state(x.view());
+        auto old = state.snapshot();
+        state.update(old * old);
+        graph.repeat(body, 2);
+        return graph.compileVJP({x.view()}, {x.view()}, {seed.view()}, {dx.view()}, 2);
+    }();
+    sequence.run(device);
+    check(get(x) == 16 && get(dx) == 32, "checkpointed VJP after graph destruction");
+
+    auto initial = input("initial", {1}), action = input("action", {1}), parameter = input("gain", {1});
+    Rollout rollout(device, {initial}, action, {initial + action * parameter}, {initial}, {parameter}, 2);
+    Tensor y(device, {1}, BufferUsageFlag::Shared), dp(device, {1}, BufferUsageFlag::Shared);
+    Tensor a(device, {1}), b(device, {1}), c(device, {1});
+    set(x, 2);
+    auto tape = rollout.forward({x.view()}, Views(3, seed.view()), {x.view()}, {y.view()}, {});
+    rollout.backward(tape, {seed.view()}, std::vector<Seeds>(3, Seeds{seed.view()}), {dx.view()},
+                     {a.view(), b.view(), c.view()}, {dp.view()});
+    check(get(y) == 8 && get(dx) == 4 && get(dp) == 6, "rollout and parameter gradient");
+}
+
+void simulation(Device& device) {
+    Particles p(device, {{0, 0, 0}, {.25f, 0, 0}, {.5f, 0, 0}}, 1, {}, 0, true);
+    auto index = p.index(1.f, {}, 1);
+    StreamGraph graph(device);
+    auto query = index.query(graph);
+    auto degree = query.sum([](ParticlePairs, const std::vector<Expr>&) { return Expr(1.f); });
+    Tensor counts(device, {3}, BufferUsageFlag::Shared);
+    graph.output(graph.input(degree->view()), counts.view());
+    p.integrate(graph, Expr(1.f), .5f);
+    graph.compile().run(device);
+    check(get(counts) == 2 && get(p.positions) == .25f, "particle overflow and integration");
+    Rods rods(device, {{0, 0, 0}, {0, 0, 1}, {0, 0, 2}});
+    auto indexRods = rods.index(.1f);
+    indexRods.bounds().run(device);
+    rods.orientationSweep().run(device);
+    auto x = input("x", {3, 3});
+    auto block = inertiaBlock(x, full({3, 3}, 0));
+    check(block.solve().shape() == x.shape(), "vertex block solve");
+    auto robot = parseURDF(
+        R"(<robot name="test"><link name="root"><collision><geometry><box size="1 1 1"/></geometry></collision></link></robot>)");
+    Model model;
+    model.addStatic(Plane{});
+    auto imported = importURDF(model, std::move(robot));
+    check(imported.links.at("root") == RigidBody(1) && imported.model == &model, "robot handle relocation");
+    Tensor poses(device, {1, 2, 7});
+    PoseCamera camera(device, poses.view(), imported.meshes, 8, 8);
+    check(camera.labels().at("root") == 1 && camera.observations().view().shape() == Shape{1, 8, 8, 4},
+          "camera layout");
+}
+
+void kernel(Device& device) {
+    using K = shader::ShaderKernel;
+    auto k = K::compute({2, 1, 1});
+    Tensor output(device, {2}, BufferUsageFlag::Shared);
+    auto dest = k.storage(output.view(), ComputeAccess::write);
+    auto xy = k.iterate({k.literal(1), k.literal(2)}, 3, [](K::Values v) { return K::Values{v[1], v[0]}; });
+    auto i = k.invocation(0);
+    auto pair = k.builtin("max", {k.builtin("vec2", xy), k.literal(0)});
+    k.store(dest, i, k.select(k.binary("==", i, k.integer(0)), k.member(pair, "x"), k.member(pair, "y")));
+    k.compile(device).run(device);
+    check(get(output) == 2 && get(output, 1) == 1, "parallel shader assignment");
+}
+}  // namespace
+
+int main() {
+    try {
+        geometry();
+        auto device = Device::create(true, true);
+        reverse(*device);
+        simulation(*device);
+        kernel(*device);
+    } catch (const feature_not_available& e) {
+        std::cerr << e.what() << '\n';
+        return 77;
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+}

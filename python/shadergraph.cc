@@ -5,7 +5,7 @@
 #include "bindings.hpp"
 
 #include <hotfish/scenegraph.hpp>
-#include <hotfish/ray.hpp>
+#include <hotfish/shader_kernel.hpp>
 #include <pybind11/stl.h>
 
 #include <algorithm>
@@ -528,6 +528,8 @@ Technique* addTechnique(Scene& scene, const Program& program, std::string name) 
 
 } // namespace
 
+void bindShaderKernel(py::module_&);
+
 void bindShaderGraph(py::module_& module, py::class_<Scene>& scene) {
     using namespace pybind11::literals;
     using Policy = py::return_value_policy;
@@ -580,6 +582,7 @@ void bindShaderGraph(py::module_& module, py::class_<Scene>& scene) {
     field("material", &RayQuery::material);
 
     py::class_<Program> programClass(module, "ShaderProgram", "A compiled shader graph and its material layout.");
+    bindShaderKernel(module);
     auto graph = py::class_<PythonShaderGraph>(module, "ShaderGraph", HF_DOC(hotfish::shader::ShaderGraph));
     for (auto [op, method, reverse, name] : {
              std::tuple{BinaryOperator::add, "__add__", "__radd__", "add"},
@@ -622,30 +625,18 @@ void bindShaderGraph(py::module_& module, py::class_<Scene>& scene) {
     }
 
     graph.def(py::init<>())
-        .def("_block", [](PythonShaderGraph& g, const std::vector<Value>& args, const std::vector<std::string>& types,
-                           const std::string& body, const std::string& helpers,
-                           const std::vector<std::pair<Buffer*, std::string>>& buffers,
-                           const std::shared_ptr<RayScene>& rays) {
-            if (types.empty()) throw py::value_error("a fragment subgraph needs an output");
-            for (const auto& arg : args)
-                if (arg.owner != g.data) throw py::value_error("shader values belong to different graphs");
-            auto* node = g.data->graph.add<ShaderBlock>(body, helpers);
-            node->scene = rays;
+        .def("_block", [](PythonShaderGraph& g, const ShaderKernel& kernel, const std::vector<Value>& args,
+                          const ShaderKernel::Values& values) {
+            std::vector<AbstractOutput*> inputs;
             for (const auto& arg : args) {
-                numericType(arg.type(), [&]<typename T> { node->argument<T>(); });
-                g.data->graph.link(arg.pin, node->inputs().back());
+                if (arg.owner != g.data) throw py::value_error("shader values belong to different graphs");
+                inputs.push_back(arg.pin);
             }
-            for (const auto& [buffer, type] : buffers) {
-                if (!buffer) throw py::value_error("expected a shader buffer");
-                node->bind(*buffer, type);
-            }
+            auto* node = kernel.block(g.data->graph, inputs, values);
             std::vector<Value> outputs;
-            for (const auto& type : types) {
-                numericType(type, [&]<typename T> { node->result<T>(); });
-                outputs.push_back({g.data, node->outputs().back()});
-            }
+            for (auto* pin : node->outputs()) outputs.push_back({g.data, pin});
             return outputs;
-        })
+        }, py::keep_alive<1, 2>())
         .def("constant", &PythonShaderGraph::constant, "value"_a)
         .def("param", &PythonShaderGraph::param, "name"_a, "default"_a,
              "Declare a material parameter. Its type is inferred from its default value.")

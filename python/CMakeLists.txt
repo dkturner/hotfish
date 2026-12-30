@@ -7,11 +7,17 @@ set(python_binding_sources
     linalg.cc
     pyscene.cc
     shadergraph.cc
+    shader_kernel.cc
     canvas.cc
     geometry.cc
     spline.cc
     tensor.cc
     physics.cc
+    solid.cc
+    surface.cc
+    particles.cc
+    robot.cc
+    vertex.cc
     fabric.cc
 )
 if(MINGW)
@@ -53,7 +59,14 @@ else()
 endif()
 target_include_directories(_hotfish PRIVATE "${python_docstrings_dir}")
 
-target_link_libraries(_hotfish PRIVATE hotfish Python3::Module glm::glm)
+target_link_libraries(_hotfish PRIVATE hotfish Python3::Module)
+
+# Check every binding build, including incremental builds without a new configure.
+add_custom_target(check_binding_dependencies
+    COMMAND "${CMAKE_COMMAND}" "-Dlinks=$<TARGET_PROPERTY:_hotfish,LINK_LIBRARIES>"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/check_dependencies.cmake"
+    VERBATIM)
+add_dependencies(_hotfish check_binding_dependencies)
 
 # We want a submodule hotfish._hotfish, so name the extension "_hotfish"
 set_target_properties(_hotfish PROPERTIES
@@ -78,8 +91,8 @@ endif()
 set(python_package "${CMAKE_CURRENT_BINARY_DIR}/hotfish")
 foreach(module IN ITEMS __init__.py direct/__init__.py pyscene/__init__.py pyscene/_webcam.py pyscene/_shader.py
                         canvas/__init__.py tensor/__init__.py tensor/_autodiff.py tensor/_memory.py tensor/_rollout.py tensor/_transfer.py tensor/_graph.py tensor/_stream_vjp.py
-                        linalg/__init__.py geom/__init__.py geom/_spline.py
-                        physics/__init__.py physics/_urdf.py physics/_camera.py physics/_mesh.py physics/_solid.py physics/_fabric.py physics/_blocks.py physics/_surface.py physics/_particles.py physics/_rods.py physics/_obstacles.py)
+                        linalg/__init__.py geom/__init__.py
+                        physics/__init__.py physics/_particles.py)
     configure_file("hotfish/${module}" "${python_package}/${module}" COPYONLY)
 endforeach()
 add_custom_command(TARGET _hotfish POST_BUILD

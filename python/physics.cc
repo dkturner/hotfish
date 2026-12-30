@@ -8,6 +8,11 @@
 #include <pybind11/stl.h>
 
 namespace hotfish::python {
+void bindVertex(py::module_&);
+void bindRobot(py::module_&);
+void bindParticles(py::module_&);
+void bindSurface(py::module_&);
+void bindSolid(py::module_&);
 void bindFabric(py::module_&, py::class_<physics::Model>&, py::class_<physics::World>&);
 namespace {
 
@@ -50,14 +55,6 @@ void bindPhysics(py::module_& root) {
     using namespace physics;
     using namespace pybind11::literals;
     auto module = root.def_submodule("physics", "Coupled rigid and deformable simulation.");
-    module.def("_dat_pipeline", &datPipeline, py::return_value_policy::reference_internal);
-    module.def("_rod_pipeline", &rodPipeline, py::return_value_policy::reference_internal, "resources"_a, "backward"_a = false);
-    module.def("_vertex_pipeline", &vertexPipeline, py::return_value_policy::reference_internal);
-    module.def("_candidate_pipeline", &candidatePipeline, py::return_value_policy::reference_internal);
-    module.def("_particle_pipeline", &particlePipeline, py::return_value_policy::reference_internal);
-    module.def("_proximity_pipeline", &proximityPipeline, py::return_value_policy::reference_internal);
-    module.def("_pair_adjoint_pipeline", &pairAdjointPipeline, py::return_value_policy::reference_internal);
-    module.def("_surface_sdf_pipeline", &surfaceSdfPipeline, py::return_value_policy::reference_internal);
     const auto namedTuple = py::module_::import("collections").attr("namedtuple");
     const auto declare = [&](const char* name, const char* fields) {
         auto cls = namedTuple(name, fields, "module"_a = "hotfish.physics");
@@ -405,6 +402,11 @@ void bindPhysics(py::module_& root) {
             return model.compile(resources, solver, batchSize, cudaShared);
         }, "resources"_a.none(false), "solver"_a = AVBD{}, "batch_size"_a = 1,
              "cuda_shared"_a = false, py::kw_only(), "contact_report"_a = false, py::keep_alive<0, 2>());
+    bindSolid(module);
+    bindParticles(module);
+    bindRobot(module);
+    bindVertex(module);
+    bindSurface(module);
     bindFabric(module, modelType, worldType);
 }
 

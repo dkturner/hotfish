@@ -59,6 +59,15 @@ std::vector<float> surfaceWeights(const geom::BSplineSurface& panel, std::span<c
         const auto* p = reinterpret_cast<const unsigned char*>(image.pixels) + 4 * (size_t(y) * image.width + x);
         return (77 * p[0] + 150 * p[1] + 29 * p[2]) / (255.f * 256);
     };
+    return surfaceWeights(panel, [&](double u, double v) {
+        const double x = u * (image.width - 1), y = (1 - v) * (image.height - 1);
+        int a = int(x), b = int(y), c = std::min(a + 1, image.width - 1), d = std::min(b + 1, image.height - 1);
+        return std::lerp(std::lerp(pixel(a, b), pixel(c, b), x - a), std::lerp(pixel(a, d), pixel(c, d), x - a), y - b);
+    });
+}
+
+std::vector<float> surfaceWeights(const geom::BSplineSurface& panel,
+                                  const std::function<float(double, double)>& field) {
     auto site = [](const auto& knots, Index i, Index degree) {
         return std::accumulate(knots.begin() + i + 1, knots.begin() + i + degree + 1, 0.) / degree;
     };
@@ -68,10 +77,7 @@ std::vector<float> surfaceWeights(const geom::BSplineSurface& panel, std::span<c
         for (Index i = 0; i < nu; ++i) {
             double u = site(panel.knotsU(), i, panel.degree()[0]);
             double v = site(panel.knotsV(), j, panel.degree()[1]);
-            double x = u * (image.width - 1), y = (1 - v) * (image.height - 1);
-            int a = int(x), b = int(y), c = std::min(a + 1, image.width - 1), d = std::min(b + 1, image.height - 1);
-            result.push_back(std::lerp(std::lerp(pixel(a, b), pixel(c, b), x - a),
-                                       std::lerp(pixel(a, d), pixel(c, d), x - a), y - b));
+            result.push_back(field(u, v));
         }
     return result;
 }

@@ -4,6 +4,7 @@
 #define HOTFISH_SAUCE
 #include <algorithm>
 #include <hotfish/geometry.hpp>
+#include <hotfish/tensor.hpp>
 #include <limits>
 #include <numeric>
 
@@ -117,6 +118,62 @@ std::vector<S::Weight> BSplineSurface::basis(float u, float v) const {
                                float(x.x * y.d), float(x.dd * y.x), float(x.d * y.d), float(x.x * y.dd)});
         }
     return weights;
+}
+
+SplineBasis BSplineSurface::basis(std::span<const std::array<float, 2>> samples) const {
+    const uint32_t width = (degrees[0] + 1) * (degrees[1] + 1);
+    if (samples.empty() || samples.size() > UINT32_MAX / width)
+        throw std::invalid_argument("invalid spline sample count");
+    SplineBasis b;
+    std::array<SparseBasis*, 6> ops{&b, &b.du, &b.dv, &b.duu, &b.duv, &b.dvv};
+    for (auto op : ops) {
+        op->size = uint32_t(controls.size());
+        op->count = uint32_t(samples.size());
+        op->width = width;
+        op->indices.reserve(width * samples.size());
+        op->weights.reserve(width * samples.size());
+    }
+    for (auto [u, v] : samples)
+        for (auto w : basis(u, v)) {
+            size_t j = 0;
+            for (float a : {w.value, w.du, w.dv, w.duu, w.duv, w.dvv}) {
+                ops[j]->indices.push_back(w.index);
+                ops[j++]->weights.push_back(a);
+            }
+        }
+    return b;
+}
+
+tensor::Expr SparseBasis::apply(const tensor::Expr& x, bool transpose) const {
+    using namespace tensor;
+    auto shape = x.shape();
+    if (shape.empty() || shape[0] != (transpose ? count : size))
+        throw std::invalid_argument("wrong number of basis rows");
+    const auto n = width * count;
+    Shape scale(shape.size(), 1);
+    scale[0] = n;
+    auto coeff = constant(scale, weights), ids = constant({n}, indices);
+    if (transpose) {
+        std::vector<uint32_t> rows(n);
+        for (uint32_t i = 0; i < n; ++i) rows[i] = i / width;
+        return scatter_sum(ids, gather(x, constant({n}, rows)) * coeff, size);
+    }
+    shape[0] = count;
+    shape.insert(shape.begin() + 1, width);
+    return sum(reshape(gather(x, ids) * coeff, shape), 1);
+}
+tensor::Expr SparseBasis::transposeApply(const tensor::Expr& x) const { return apply(x, true); }
+std::unique_ptr<tensor::Tensor> SparseBasis::apply(Device& device, const tensor::TensorView& view,
+                                                   bool transpose) const {
+    using namespace tensor;
+    auto x = input("rows", view.shape()), y = apply(x, transpose);
+    auto result = std::make_unique<Tensor>(device, y.shape(), BufferUsageFlag::Storage | BufferUsageFlag::Shared);
+    compile(device, std::array{x}, std::array{y})
+        .run(device, std::array<Argument, 1>{view}, std::array{result->view()});
+    return result;
+}
+std::unique_ptr<tensor::Tensor> SparseBasis::transposeApply(Device& device, const tensor::TensorView& x) const {
+    return apply(device, x, true);
 }
 
 S::Derivatives BSplineSurface::derivatives(float u, float v) const {

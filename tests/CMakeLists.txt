@@ -6,6 +6,7 @@ cmake_minimum_required(VERSION 3.11)
 project(hotfish_tests)
 
 set(test_LIST
+    api
     direct
     geometry
     blender
@@ -51,6 +52,9 @@ foreach(TEST IN LISTS test_LIST)
             ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:hotfish>")
     endif()
 endforeach()
+
+set_tests_properties(api_tests PROPERTIES SKIP_RETURN_CODE 77
+    FAIL_REGULAR_EXPRESSION "Validation Error|VUID|SYNC-HAZARD")
 
 target_link_libraries(blender_tests PRIVATE glm::glm)
 target_compile_definitions(blender_tests PRIVATE

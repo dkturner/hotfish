@@ -6,8 +6,10 @@
 #include <dlpack/dlpack.h>
 #include <hotfish/geometry.hpp>
 #include <hotfish/tensor.hpp>
+#include <hotfish/rollout.hpp>
 #include <algorithm>
 #include <limits>
+#include <pybind11/functional.h>
 #include <pybind11/numpy.h>
 #include <pybind11/operators.h>
 #include <pybind11/stl.h>
@@ -708,31 +710,80 @@ void bindTensor(py::module_& root) {
         .def("read", [](PythonTensorStream& self) { return self.stream.read(); },
              HF_DOC(hotfish::tensor::TensorStream::read));
 
+    module.def("solve_symmetric_3x3", &solveSymmetric3x3, py::arg("matrix"), py::arg("rhs"), py::kw_only(),
+               py::arg("determinant_floor") = 1e-6f);
+    py::class_<Coloring>(module, "Coloring", "Disjoint groups of row indices in execution order.")
+        .def(py::init<std::vector<std::vector<uint32_t>>, uint32_t>(), py::arg("groups"), py::arg("size"))
+        .def_readonly("size", &Coloring::size)
+        .def_property_readonly("groups",
+                               [](const Coloring& c) {
+                                   py::tuple groups(c.groups.size());
+                                   for (size_t i = 0; i < c.groups.size(); i++)
+                                       groups[i] = py::tuple(py::cast(c.groups[i]));
+                                   return groups;
+                               })
+        .def("packed_indices", &Coloring::packedIndices, py::arg("device"), py::keep_alive<0, 2>());
+
+    py::class_<Rollout::Tape>(module, "_RolloutTape");
+    py::class_<Rollout>(module, "_Rollout")
+        .def(py::init<Device&, Rollout::Expressions, Expr, Rollout::Expressions, Rollout::Expressions,
+                      Rollout::Expressions, std::optional<uint32_t>>(),
+             py::keep_alive<1, 2>())
+        .def("forward", &Rollout::forward, py::keep_alive<0, 1>(), py::keep_alive<0, 2>(), py::keep_alive<0, 3>(),
+             py::keep_alive<0, 4>())
+        .def("backward", &Rollout::backward);
     py::class_<StreamGraph>(module, "StreamGraph", HF_DOC(hotfish::tensor::StreamGraph))
         .def(py::init<Device&>(), py::arg("device"), py::keep_alive<1, 2>())
         .def("input", &streamGraphInput, HF_DOC(hotfish::tensor::StreamGraph::input), py::arg("source"))
         .def("snapshot", &StreamGraph::snapshot, HF_DOC(hotfish::tensor::StreamGraph::snapshot), py::arg("value"))
-        .def("stage", &StreamGraph::stage, HF_DOC(hotfish::tensor::StreamGraph::stage), py::arg("body"),
-             py::arg("repetitions") = 1, py::keep_alive<1, 2>())
-        .def("stream", [](py::object self, Shape shape, uint32_t slots, DType dtype) {
-            auto stream = self.cast<StreamGraph&>().stream(std::move(shape), slots, dtype);
-            return PythonTensorStream{std::move(stream), std::move(self)};
-        }, HF_DOC(hotfish::tensor::StreamGraph::stream), py::arg("shape"), py::arg("slots") = 2,
-           py::arg("dtype") = DType::float32)
-        .def("output", [](py::object self, const Expr& value, const py::object& destination) {
-            self.cast<StreamGraph&>().output(value, tensorViewOf(destination));
-            py::detail::keep_alive_impl(self, destination);
-        }, HF_DOC(hotfish::tensor::StreamGraph::output), py::arg("value"), py::arg("destination"))
-        .def("_linearize", [](py::object self) {
-            py::list result;
-            for (auto& step : self.cast<StreamGraph&>().linearize()) {
-                auto sequence = py::cast(std::move(step.forward));
-                py::detail::keep_alive_impl(sequence, self);
-                result.append(py::make_tuple(sequence, step.repetitions, step.declarations,
-                                             step.expressions, step.inputs, step.outputs));
-            }
-            return result;
-        })
+        .def("_repeat", &StreamGraph::repeat, py::keep_alive<1, 2>())
+        .def("_colored", [](StreamGraph& g, const TensorView& storage, const Coloring& c,
+                            const std::function<Expr(Expr, Expr)>& fn) { g.colored(g.state(storage), c, fn); })
+        .def("_fixed_point", &StreamGraph::fixedPoint, py::keep_alive<1, 2>())
+        .def(
+            "_compile_vjp",
+            [](const StreamGraph& g, Views y, Views x, Views seeds, Views grads, std::optional<uint32_t> interval,
+               py::list retained) {
+                auto result = py::cast(g.compileVJP(y, x, seeds, grads, interval));
+                py::detail::keep_alive_impl(result, retained);
+                return result;
+            },
+            py::keep_alive<0, 1>())
+        .def(
+            "sample_sdf",
+            [](StreamGraph& g, const SignedDistanceSampler& sampler, py::object p) {
+                if (py::isinstance<Expr>(p)) return g.sampleSDF(sampler, p.cast<Expr>());
+                return g.sampleSDF(sampler, tensorViewOf(p));
+            },
+            py::arg("sampler"), py::arg("points"), py::keep_alive<1, 2>(), py::keep_alive<1, 3>())
+        .def(
+            "_stage",
+            [](StreamGraph& graph, const Sequence& seq, uint32_t count, Views inputs, Views outputs, py::function rule,
+               bool replay) {
+                auto callback = [rule](StreamGraph& g, const Views& before, const Views& after, const Seeds& seeds) {
+                    return rule(py::cast(g, py::return_value_policy::copy), before, after, seeds).cast<Gradients>();
+                };
+                graph.stageWithVJP(seq, StageRule{std::move(inputs), std::move(outputs), callback, replay, {}}, count);
+            },
+            py::keep_alive<1, 2>(), py::keep_alive<1, 4>(), py::keep_alive<1, 5>())
+        .def("stage", py::overload_cast<const Sequence&, uint32_t>(&StreamGraph::stage),
+             HF_DOC(hotfish::tensor::StreamGraph::stage), py::arg("body"), py::arg("repetitions") = 1,
+             py::keep_alive<1, 2>())
+        .def(
+            "stream",
+            [](py::object self, Shape shape, uint32_t slots, DType dtype) {
+                auto stream = self.cast<StreamGraph&>().stream(std::move(shape), slots, dtype);
+                return PythonTensorStream{std::move(stream), std::move(self)};
+            },
+            HF_DOC(hotfish::tensor::StreamGraph::stream), py::arg("shape"), py::arg("slots") = 2,
+            py::arg("dtype") = DType::float32)
+        .def(
+            "output",
+            [](py::object self, const Expr& value, const py::object& destination) {
+                self.cast<StreamGraph&>().output(value, tensorViewOf(destination));
+                py::detail::keep_alive_impl(self, destination);
+            },
+            HF_DOC(hotfish::tensor::StreamGraph::output), py::arg("value"), py::arg("destination"))
         .def("compile", &StreamGraph::compile, HF_DOC(hotfish::tensor::StreamGraph::compile), py::keep_alive<0, 1>());
 }
 

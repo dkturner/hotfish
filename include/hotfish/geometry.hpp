@@ -29,6 +29,12 @@
 #include <hotfish/dynstruct.hpp>
 
 namespace hotfish {
+class Device;
+namespace tensor {
+class Expr;
+class Tensor;
+class TensorView;
+}  // namespace tensor
 
 /**
  * \namespace hotfish::geom
@@ -898,6 +904,55 @@ struct TriangleMesh;
 struct PolygonMesh;
 template <typename Mesh> class MeshEdit;
 
+/// Sparse interpolation of rows with arbitrary trailing dimensions.
+class SparseBasis {
+    uint32_t size = 0, count = 0, width = 0;
+    std::vector<uint32_t> indices;
+    std::vector<float> weights;
+
+public:
+    uint32_t controlCount() const { return size; }
+    uint32_t sampleCount() const { return count; }
+    uint32_t rowWidth() const { return width; }
+    const auto& controlIndices() const { return indices; }
+    const auto& coefficients() const { return weights; }
+
+    template <class T>
+    std::vector<T> apply(std::span<const T> values, bool transpose = false) const {
+        const auto source = transpose ? count : size, target = transpose ? size : count;
+        if (!source || values.size() % source) throw std::invalid_argument("invalid basis input size");
+        const auto columns = values.size() / source;
+        std::vector<T> out(target * columns);
+        for (size_t i = 0; i < indices.size(); ++i) {
+            const auto sample = i / width, control = size_t(indices[i]);
+            for (size_t c = 0; c < columns; ++c)
+                out[(transpose ? control : sample) * columns + c] +=
+                    values[(transpose ? sample : control) * columns + c] * weights[i];
+        }
+        return out;
+    }
+    template <class T>
+    std::vector<T> transposeApply(std::span<const T> rows) const {
+        return apply(rows, true);
+    }
+    HOTFISH_PUBLIC tensor::Expr apply(const tensor::Expr& values, bool transpose = false) const;
+    HOTFISH_PUBLIC tensor::Expr transposeApply(const tensor::Expr& values) const;
+    HOTFISH_PUBLIC std::unique_ptr<tensor::Tensor> apply(Device& device, const tensor::TensorView& values,
+                                                         bool transpose = false) const;
+    HOTFISH_PUBLIC std::unique_ptr<tensor::Tensor> transposeApply(Device& device,
+                                                                  const tensor::TensorView& values) const;
+
+protected:
+    SparseBasis() = default;
+    friend class BSplineSurface;
+    friend struct SplineBasis;
+};
+
+/// Value, tangent and curvature operators for the same parameter samples.
+struct SplineBasis : SparseBasis {
+    SparseBasis du, dv, duu, duv, dvv;
+};
+
 /// Clamped, non-rational tensor product surface. Rows follow v, with u varying fastest.
 class BSplineSurface {
 public:
@@ -922,6 +977,7 @@ public:
     const std::vector<float>& knotsV() const { return knots[1]; }
     const std::vector<Point>& controlPoints() const { return controls; }
     HOTFISH_PUBLIC std::vector<Weight> basis(float u, float v) const;
+    HOTFISH_PUBLIC SplineBasis basis(std::span<const std::array<float, 2>> samples) const;
     HOTFISH_PUBLIC Derivatives derivatives(float u, float v) const;
     Point evaluate(float u, float v) const { return derivatives(u, v).position; }
     HOTFISH_PUBLIC Point normal(float u, float v) const;

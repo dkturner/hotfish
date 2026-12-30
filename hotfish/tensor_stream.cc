@@ -94,6 +94,7 @@ struct AccessHistory {
 
 struct StreamGraph::Impl {
     Device& device;
+    std::map<size_t, StageRule> rules;
     std::vector<Stream> streams;
     std::vector<Expr> declarations;
     std::vector<std::variant<TensorView, ChunkField>> sources;
@@ -253,6 +254,26 @@ Expr StreamGraph::snapshot(const Expr& value) {
     return input(storage->view());
 }
 
+StreamGraph StreamGraph::frozen() const {
+    StreamGraph copy(*this);
+    copy.impl = std::make_shared<Impl>(*impl);
+    return copy;
+}
+
+Device& StreamGraph::device() const { return impl->device; }
+
+TensorView StreamGraph::temporary(Shape shape, DType dtype) {
+    auto tensor = std::make_shared<Tensor>(device(), std::move(shape), BufferUsage{}, dtype);
+    impl->snapshots.push_back(tensor);
+    return tensor->view();
+}
+
+void StreamGraph::stageWithVJP(const Sequence& body, StageRule rule, uint32_t repetitions) {
+    if (!repetitions) return;
+    stage(body, repetitions);
+    impl->rules.emplace(impl->operations.size()-1, std::move(rule));
+}
+
 void StreamGraph::stage(const Sequence& body, uint32_t repetitions) {
     if (!repetitions) return;
     auto bound = std::make_shared<Sequence>();
@@ -314,6 +335,9 @@ std::vector<StreamStep> StreamGraph::linearize() const {
         throw std::invalid_argument("stream VJP does not support FIFO streams");
     std::vector<StreamStep> steps;
     compileImpl(&steps);
+    // A reverse sequence may outlive this graph, including nested solver graphs.
+    if (!steps.empty())
+        for (const auto& snapshot : impl->snapshots) steps.front().forward.retainTensor(snapshot);
     return steps;
 }
 
@@ -374,7 +398,10 @@ Sequence StreamGraph::compileImpl(std::vector<StreamStep>* steps) const {
         auto* step = steps ? &steps->emplace_back() : nullptr;
         auto& sequence = step ? step->forward : result;
         if (const auto* body = std::get_if<std::shared_ptr<Sequence>>(&operation.destination)) {
-            if (step) step->repetitions = operation.repetitions;
+            if (step) {
+                step->repetitions = operation.repetitions;
+                if (auto rule = impl->rules.find(i); rule != impl->rules.end()) step->rule = rule->second;
+            }
             sequence.extend(**body, step ? 1 : operation.repetitions, impl->device);
             continue;
         }

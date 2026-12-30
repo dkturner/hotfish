@@ -1637,15 +1637,12 @@ struct MaybeMatrixIterator
  * to any objects that follow the GLSL conventions for mat4 objects (note that
  * this means data is in column-major order!)
  *
- * For example, using the GLM library (https://github.com/g-truc/glm):
+ * A view transform can use the built-in linear algebra types.
  *
  * \code
- * glm::mat4 view = glm::lookAt(
- *     glm::vec3(0f,-10f,2f),   // camera is at (0, -10, 2)
- *     glm::vec3(0f, 0f, 0f),   // looking at the origin
- *     glm::vec3(0f, 0f, 1f));  // z+ is up
- * Transform* transformNode = scene->add<Transform>(view);
- * glm::mat4 viewCopy = transformNode->asGL<glm::mat4>();
+ * auto view = hotfish::linalg::lookAt({0, -10, 2}, {0, 0, 0}, {0, 0, 1});
+ * auto* transformNode = scene->add<Transform>(view);
+ * auto viewCopy = transformNode->get<hotfish::linalg::Mat4f>();
  * \endcode
  */
 class Transform : public SceneNode {
