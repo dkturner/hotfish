@@ -17,6 +17,7 @@ set(hotfish_SOURCES
     shaders.cc
     ray.cc
     techniques.cc
+    spline.cc
     geometry.cc
     geometry_boolean.cc
     geometry_edit.cc
@@ -43,6 +44,9 @@ set(hotfish_SOURCES
     tensor_sdf.cc
     tensor_sdf.comp
     physics.cc
+    physics_fabric.cc
+    physics_fabric.comp
+    spline_sample.comp
     physics_sdf.cc
     physics.comp
     physics_proximity.comp
@@ -96,7 +100,7 @@ foreach(SHADER IN LISTS SHADERS)
         if(FILENAME STREQUAL "physics.comp")
             list(APPEND shader_dependencies physics_soft.glsl closest_features.glsl)
         endif()
-        if(FILENAME STREQUAL "physics.comp" OR FILENAME STREQUAL "physics_rods.comp")
+        if(FILENAME STREQUAL "physics.comp" OR FILENAME STREQUAL "physics_rods.comp" OR FILENAME STREQUAL "physics_fabric.comp")
             list(APPEND shader_dependencies quaternion.glsl)
         endif()
         if(FILENAME STREQUAL "physics_vertex.comp" OR FILENAME STREQUAL "physics_proximity.comp")

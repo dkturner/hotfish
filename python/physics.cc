@@ -8,6 +8,7 @@
 #include <pybind11/stl.h>
 
 namespace hotfish::python {
+void bindFabric(py::module_&, py::class_<physics::Model>&, py::class_<physics::World>&);
 namespace {
 
 using namespace physics;
@@ -214,7 +215,8 @@ void bindPhysics(py::module_& root) {
         .def_readonly("poses", &KinematicTargets::poses)
         .def_readonly("velocities", &KinematicTargets::velocities);
 
-    py::class_<World>(module, "World", "Batched Vulkan physics state and solver.")
+    auto worldType = py::class_<World>(module, "World", "Batched Vulkan physics state and solver.");
+    worldType
         .def("step", [](World& world, float dt, uint32_t substeps, const std::optional<tensor::TensorView>& commands,
                         const std::optional<KinematicTargets>& targets, const std::optional<tensor::TensorView>& loads) {
             world.stepWithInputs(dt, substeps, StepInputs{commands, targets, loads});
@@ -305,7 +307,8 @@ void bindPhysics(py::module_& root) {
              py::call_guard<py::gil_scoped_release>())
         .def_property_readonly("batch_size", &World::batchSize);
 
-    py::class_<Model>(module, "Model", "Declare rigid colliders, deformable rest meshes, and attachments.")
+    auto modelType = py::class_<Model>(module, "Model", "Declare rigid colliders, deformable rest meshes, and attachments.");
+    modelType
         .def(py::init<Vec3>(), "gravity"_a = Vec3{0, 0, -9.81f})
         .def("append_rigid_assembly", &Model::appendRigidAssembly, "assembly"_a,
              "Append a separate rigid-only model and return its body, joint and motor index offsets.")
@@ -383,7 +386,7 @@ void bindPhysics(py::module_& root) {
                                 const std::optional<Vec3>& position, ContactMaterial contact) {
             return model.addKinematic(std::move(collider), initialPose(pose, position), contact);
         }, "collider"_a, py::kw_only(), "pose"_a = py::none(), "position"_a = py::none(), "contact"_a = ContactMaterial{})
-        .def("add_shell", &Model::addShell, "rest_mesh"_a, "material"_a = ElasticMaterial{},
+        .def("add_shell", py::overload_cast<const geom::TriangleMesh&, ElasticMaterial, float, Pose, ContactMaterial>(&Model::addShell), "rest_mesh"_a, "material"_a = ElasticMaterial{},
              "thickness"_a = 0.001f, "pose"_a = Pose{}, "contact"_a = ContactMaterial{})
         .def("add_solid", [](Model& model, const std::vector<Vec3>& vertices, const std::vector<Tetrahedron>& tetrahedra,
                             ElasticMaterial material, Pose pose, ContactMaterial contact) {
@@ -402,6 +405,7 @@ void bindPhysics(py::module_& root) {
             return model.compile(resources, solver, batchSize, cudaShared);
         }, "resources"_a.none(false), "solver"_a = AVBD{}, "batch_size"_a = 1,
              "cuda_shared"_a = false, py::kw_only(), "contact_report"_a = false, py::keep_alive<0, 2>());
+    bindFabric(module, modelType, worldType);
 }
 
 } // namespace hotfish::python

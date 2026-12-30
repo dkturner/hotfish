@@ -282,6 +282,8 @@ void bindResult(py::module_& module, const char* name) {
 
 } // namespace
 
+void bindSplines(py::module_&);
+
 void bindGeometry(py::module_& root) {
     using namespace geom;
     using Policy = py::return_value_policy;
@@ -599,6 +601,7 @@ void bindGeometry(py::module_& root) {
         .def_readonly("reversed", &FaceOrigin::reversed);
     bindResult<PolygonMesh>(module, "PolygonBooleanResult");
     bindResult<TriangleMesh>(module, "TriangleBooleanResult");
+    bindSplines(module);
     module.def("boolean", py::overload_cast<const PolygonMesh&, const PolygonMesh&, BooleanOp>(&meshBoolean),
                py::arg("left"), py::arg("right"), py::arg("op"));
     module.def("boolean", py::overload_cast<const PolygonMesh&, const TriangleMesh&, BooleanOp>(&meshBoolean),

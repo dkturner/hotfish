@@ -146,6 +146,16 @@ def check_homepage():
     print("Verified homepage sample links")
 
 
+def package_splines(check):
+    samples = ROOT / "samples"
+    package_archive("hotfish-spline-cloth.zip", [samples / "spline_cloth.py", samples / "inverse_fabric.py"],
+                    "Use a Hotfish build with geom.BSplineSurface. Run python spline_cloth.py for a curtain.\n"
+                    "Add --skirt for a two-panel skirt. Drag to orbit, press Space to pause or R to restart.\n"
+                    "Add --check --frames 30 to test either demo without a window.\n"
+                    "Run python inverse_fabric.py with NumPy to fit warp stiffness from a tensile test.\n",
+                    check=check)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="Verify archive contents and homepage links without repacking")
@@ -159,6 +169,7 @@ def main():
     package_archive("hotfish-showcase.zip", [*(EXAMPLES / name for name in SHOWCASE), *CLOTH], SHOWCASE_HELP,
                     check=check)
     samples = ROOT / "samples"
+    package_splines(check)
     package_archive("hotfish-jelly-cube.zip", [samples / "jelly_cube.py"],
                     "Use Hotfish 1.4.1 or later. Run python jelly_cube.py from this folder.\n"
                     "Drag to orbit, press Space to pause or R to repeat the toss.\n"

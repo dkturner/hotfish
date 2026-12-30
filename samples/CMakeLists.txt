@@ -50,6 +50,8 @@ set(FILES_TO_COPY
     hello_triangle.py
     background_loading.py
     jelly_cube.py
+    spline_cloth.py
+    inverse_fabric.py
     markdown_editor.py
     csg_editor.py
     physics_coupling.py

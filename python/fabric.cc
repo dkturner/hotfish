@@ -1,0 +1,185 @@
+// Copyright (c) 2026 David Turner
+// SPDX-License-Identifier: Apache-2.0
+#define HOTFISH_SAUCE
+#include <pybind11/stl.h>
+
+#include <hotfish/physics.hpp>
+
+#include "bindings.hpp"
+
+namespace hotfish::python {
+namespace {
+using namespace physics;
+using UV = std::array<float, 2>;
+using Grid = std::array<uint32_t, 2>;
+using Values = std::vector<float>;
+
+PanelEdge edge(const std::string& e) {
+    if (e == "u_min") return PanelEdge::uMin;
+    if (e == "u_max") return PanelEdge::uMax;
+    if (e == "v_min") return PanelEdge::vMin;
+    if (e == "v_max") return PanelEdge::vMax;
+    throw py::value_error("expected u_min, u_max, v_min or v_max");
+}
+
+Values field(const Model& model, DeformableBody body, py::object weight, py::object weights, py::object map) {
+    return py::module_::import("hotfish.physics._fabric")
+        .attr("surface_weights")(model.panel(body), weight, weights, map)
+        .cast<Values>();
+}
+
+using Coefficient = std::variant<float, tensor::Expr>;
+tensor::Expr expr(const Coefficient& c) {
+    if (auto v = std::get_if<float>(&c)) return tensor::Expr(*v);
+    return std::get<tensor::Expr>(c);
+}
+}  // namespace
+
+void bindFabric(py::module_& module, py::class_<Model>& model, py::class_<World>& world) {
+    using namespace py::literals;
+    module.def("_surface_weights", [](const geom::BSplineSurface& s, py::bytes image) {
+        std::string bytes = image;
+        return surfaceWeights(s, bytes);
+    });
+    using F = FabricMaterial;
+    py::class_<F>(module, "FabricMaterial",
+                  "Orthotropic membrane moduli in N/m, bending rigidity in N m and density in kg/m².")
+        .def(py::init<float, float, float, float, float, float, float, float>(), py::kw_only(),
+             "area_density"_a = F{}.areaDensity, "warp_stiffness"_a = F{}.warpStiffness,
+             "weft_stiffness"_a = F{}.weftStiffness, "shear_stiffness"_a = F{}.shearStiffness,
+             "bending_stiffness"_a = F{}.bendingStiffness, "damping"_a = F{}.damping, "grain_angle"_a = 0.f,
+             "coupling"_a = 0.f)
+        .def_readonly("area_density", &F::areaDensity)
+        .def_readonly("warp_stiffness", &F::warpStiffness)
+        .def_readonly("weft_stiffness", &F::weftStiffness)
+        .def_readonly("shear_stiffness", &F::shearStiffness)
+        .def_readonly("bending_stiffness", &F::bendingStiffness)
+        .def_readonly("damping", &F::damping)
+        .def_readonly("grain_angle", &F::grainAngle)
+        .def_readonly("coupling", &F::coupling);
+    using S = FabricStrain;
+    py::class_<S>(module, "FabricStrain", "Symbolic quadrature data for custom material energies.")
+        .def_readonly("area", &S::area)
+        .def_readonly("warp", &S::warp)
+        .def_readonly("weft", &S::weft)
+        .def_readonly("shear", &S::shear)
+        .def_readonly("kuu", &S::kuu)
+        .def_readonly("kuv", &S::kuv)
+        .def_readonly("kvv", &S::kvv)
+        .def(
+            "energy",
+            [](const S& s, Coefficient u, Coefficient v, Coefficient shear, Coefficient bend, Coefficient coupling) {
+                return s.energy(expr(u), expr(v), expr(shear), expr(bend), expr(coupling));
+            },
+            "warp_stiffness"_a, "weft_stiffness"_a, "shear_stiffness"_a, "bending_stiffness"_a, "coupling"_a = 0.f);
+    py::enum_<Constraint>(module, "Constraint", "Model-local constraint handle.");
+    model
+        .def(
+            "add_shell",
+            [](Model& m, const geom::BSplineSurface& surface, std::variant<F, ElasticMaterial> material,
+               float thickness, Pose pose, ContactMaterial contact, Grid resolution) {
+                return std::visit([&](auto k) { return m.addShell(surface, k, thickness, pose, contact, resolution); },
+                                  material);
+            },
+            "surface"_a, "material"_a = F{}, "thickness"_a = .001f, "pose"_a = Pose{}, "contact"_a = ContactMaterial{},
+            "collision_resolution"_a = Grid{},
+            "Simulate spline controls. Collision resolution counts intervals per axis.")
+        .def("panel", &Model::panel, "body"_a, py::return_value_policy::copy)
+        .def("fabric_strain", &Model::fabricStrain, "body"_a, "positions"_a)
+        .def("fabric_energy", &Model::fabricEnergy, "body"_a, "positions"_a)
+        .def(
+            "pin_vertices",
+            [](Model& m, DeformableBody b, std::vector<uint32_t> ids, Values weights, float k, float d) {
+                if (weights.size() != ids.size()) throw py::value_error("expected one weight per pinned vertex");
+                return m.pinVertices(b, ids, weights, {1, k, d});
+            },
+            "body"_a, "vertices"_a, "weights"_a, py::kw_only(), "stiffness"_a = 5000.f, "damping"_a = .02f)
+        .def(
+            "pin_vertices",
+            [](Model& m, DeformableBody b, std::vector<uint32_t> ids, float w, float k, float d) {
+                return m.pinVertices(b, ids, {}, {w, k, d});
+            },
+            "body"_a, "vertices"_a, py::kw_only(), "weight"_a, "stiffness"_a = 5000.f, "damping"_a = .02f)
+        .def(
+            "pin_surface",
+            [](Model& m, DeformableBody b, py::object w, py::object ws, py::object map, float k, float d) {
+                return m.pinSurface(b, field(m, b, w, ws, map), {1, k, d});
+            },
+            "body"_a, "weight"_a = py::none(), py::kw_only(), "weights"_a = py::none(), "weight_map"_a = py::none(),
+            "stiffness"_a = 5000.f, "damping"_a = .02f,
+            "Area-weighted attachment to rest. Supply a scalar, function of (u,v), control field or grayscale image.")
+        .def(
+            "attach_surface",
+            [](Model& m, DeformableBody b, std::vector<Vec3> target, py::object w, py::object ws, py::object map,
+               float k, float d) { return m.attachSurface(b, target, field(m, b, w, ws, map), {1, k, d}); },
+            "body"_a, "target"_a, "weight"_a = py::none(), py::kw_only(), "weights"_a = py::none(),
+            "weight_map"_a = py::none(), "stiffness"_a = 5000.f, "damping"_a = .02f,
+            "Attach to a world-space array of control targets.")
+        .def(
+            "pin_point",
+            [](Model& m, DeformableBody b, UV uv, float w, float k, float d) { return m.pinPoint(b, uv, {w, k, d}); },
+            "body"_a, "uv"_a, py::kw_only(), "weight"_a = 1.f, "stiffness"_a = 5000.f, "damping"_a = .02f)
+        .def(
+            "pin_edge",
+            [](Model& m, DeformableBody b, std::string e, float w, float k, float d) {
+                return m.pinEdge(b, edge(e), {w, k, d});
+            },
+            "body"_a, "edge"_a, py::kw_only(), "weight"_a = 1.f, "stiffness"_a = 5000.f, "damping"_a = .02f)
+        .def(
+            "attach_point",
+            [](Model& m, DeformableBody b, UV uv, RigidBody rigid, Vec3 local, float w, float k, float d) {
+                return m.attachPoint(b, uv, rigid, local, {w, k, d});
+            },
+            "body"_a, "uv"_a, "rigid"_a, "local_point"_a, py::kw_only(), "weight"_a = 1.f, "stiffness"_a = 5000.f,
+            "damping"_a = .02f)
+        .def(
+            "add_seam",
+            [](Model& m, DeformableBody a, std::string e, DeformableBody b, std::string f, std::string kind,
+               bool reverse, UV ra, UV rb, float k, float angle, float bend, uint32_t samples) {
+                SeamType type;
+                if (kind == "stitched")
+                    type = SeamType::stitched;
+                else if (kind == "elastic")
+                    type = SeamType::elastic;
+                else if (kind == "smooth")
+                    type = SeamType::smooth;
+                else if (kind == "creased")
+                    type = SeamType::creased;
+                else
+                    throw py::value_error("unknown seam type");
+                return m.addSeam(a, edge(e), b, edge(f), {type, reverse, ra, rb, k, angle, bend, samples});
+            },
+            "a"_a, "edge_a"_a, "b"_a, "edge_b"_a, py::kw_only(), "kind"_a = "stitched", "reverse"_a = false,
+            "range_a"_a = UV{0, 1}, "range_b"_a = UV{0, 1}, "stiffness"_a = 5000.f, "angle"_a = 0.f,
+            "bending_stiffness"_a = .01f, "samples"_a = 0,
+            "Join two boundary intervals. Kinds are stitched, elastic, smooth and creased.");
+    using R = SampledSurface;
+    py::class_<R>(module, "SampledSurface")
+        .def(
+            "record", [](const R& s, PythonDrawContext& frame) { s.record(frame.get()); }, "frame"_a)
+        .def("update", &R::update)
+        .def_property_readonly("rest_positions", &R::restPositions)
+        .def_property_readonly("rest_normals", &R::restNormals)
+        .def_property_readonly("texcoords", &R::texcoords)
+        .def_property_readonly("triangles", &R::triangles)
+        .def_property_readonly("positions", &R::positions)
+        .def_property_readonly("normals", &R::normals)
+        .def_property_readonly("tangents", &R::tangents);
+    world
+        .def("sample_surface", &World::sampleSurface, "body"_a, "resolution"_a, "instance"_a = 0,
+             py::keep_alive<0, 1>())
+        .def(
+            "set_constraint_weights", [](World& w, Constraint c, Values values) { w.setConstraintWeights(c, values); },
+            "constraint"_a, "weights"_a)
+        .def(
+            "set_constraint_targets",
+            [](World& w, Constraint c, std::vector<Vec3> values) { w.setConstraintTargets(c, values); }, "constraint"_a,
+            "targets"_a)
+        .def("set_constraint_weights",
+             py::overload_cast<Constraint, const tensor::TensorView&>(&World::setConstraintWeights), "constraint"_a,
+             "weights"_a)
+        .def("set_constraint_targets",
+             py::overload_cast<Constraint, const tensor::TensorView&>(&World::setConstraintTargets), "constraint"_a,
+             "targets"_a);
+}
+}  // namespace hotfish::python

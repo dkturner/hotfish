@@ -1,0 +1,29 @@
+// Copyright (c) 2026 David Turner
+// SPDX-License-Identifier: Apache-2.0
+#version 450
+layout(local_size_x=64) in;
+layout(std430,binding=0) readonly buffer Controls { float ctrl[]; };
+layout(std430,binding=1) readonly buffer Basis { uvec4 rows[]; };
+layout(std430,binding=2) writeonly buffer Positions { float positions[]; };
+layout(std430,binding=3) writeonly buffer Normals { float normals[]; };
+layout(std430,binding=4) writeonly buffer Tangents { float tangents[]; };
+layout(push_constant) uniform Parameters { uint count, width, offset; };
+vec3 unit(vec3 x) { return x * inversesqrt(max(dot(x,x),1e-30)); }
+void main() {
+    uint i = gl_GlobalInvocationID.x + gl_WorkGroupID.y*gl_NumWorkGroups.x*64;
+    if (i >= count) return;
+    vec3 x=vec3(0), u=x, v=x;
+    for (uint j=0; j<width; ++j) {
+        uvec4 row=rows[i*width+j];
+        uint k=3*(offset+row.x);
+        vec3 p=vec3(ctrl[k],ctrl[k+1],ctrl[k+2]);
+        vec3 b=uintBitsToFloat(row.yzw);
+        x+=p*b.x; u+=p*b.y; v+=p*b.z;
+    }
+    vec3 n=unit(cross(u,v)), t=unit(u);
+    for (uint j=0; j<3; ++j) {
+        positions[3*i+j]=x[j];
+        normals[3*i+j]=n[j];
+        tangents[3*i+j]=t[j];
+    }
+}

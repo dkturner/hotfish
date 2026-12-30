@@ -9,8 +9,10 @@ set(python_binding_sources
     shadergraph.cc
     canvas.cc
     geometry.cc
+    spline.cc
     tensor.cc
     physics.cc
+    fabric.cc
 )
 if(MINGW)
     # pybind11's post-link strip can fail on MinGW PE/COFF binaries.
@@ -76,8 +78,8 @@ endif()
 set(python_package "${CMAKE_CURRENT_BINARY_DIR}/hotfish")
 foreach(module IN ITEMS __init__.py direct/__init__.py pyscene/__init__.py pyscene/_webcam.py pyscene/_shader.py
                         canvas/__init__.py tensor/__init__.py tensor/_autodiff.py tensor/_memory.py tensor/_rollout.py tensor/_transfer.py tensor/_graph.py tensor/_stream_vjp.py
-                        linalg/__init__.py geom/__init__.py
-                        physics/__init__.py physics/_urdf.py physics/_camera.py physics/_mesh.py physics/_solid.py physics/_blocks.py physics/_surface.py physics/_particles.py physics/_rods.py physics/_obstacles.py)
+                        linalg/__init__.py geom/__init__.py geom/_spline.py
+                        physics/__init__.py physics/_urdf.py physics/_camera.py physics/_mesh.py physics/_solid.py physics/_fabric.py physics/_blocks.py physics/_surface.py physics/_particles.py physics/_rods.py physics/_obstacles.py)
     configure_file("hotfish/${module}" "${python_package}/${module}" COPYONLY)
 endforeach()
 add_custom_command(TARGET _hotfish POST_BUILD
@@ -125,7 +127,9 @@ if(HOTFISH_BUILD_TESTS AND BUILD_TESTING)
         "${PROJECT_SOURCE_DIR}/samples")
     add_test(NAME soft_body_tests COMMAND ${CMAKE_COMMAND} -E env "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}"
         ${Python3_EXECUTABLE} -X faulthandler "${PROJECT_SOURCE_DIR}/tests/soft_bodies.py")
-    set_tests_properties(soft_body_tests PROPERTIES SKIP_RETURN_CODE 77
+    add_test(NAME spline_tests COMMAND ${Python3_EXECUTABLE} -X faulthandler "${PROJECT_SOURCE_DIR}/tests/splines.py")
+    set_tests_properties(spline_tests PROPERTIES ENVIRONMENT_MODIFICATION "PYTHONPATH=path_list_prepend:${CMAKE_CURRENT_BINARY_DIR}")
+    set_tests_properties(soft_body_tests spline_tests PROPERTIES SKIP_RETURN_CODE 77
         FAIL_REGULAR_EXPRESSION "Validation Error|VUID|SYNC-HAZARD")
     add_test(NAME sample_download_tests COMMAND ${CMAKE_COMMAND} -E env "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}"
         ${Python3_EXECUTABLE} "${PROJECT_SOURCE_DIR}/tests/release_checks.py" samples)

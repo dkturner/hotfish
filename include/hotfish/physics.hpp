@@ -126,6 +126,41 @@ struct ElasticMaterial {
 HOTFISH_PUBLIC tensor::Expr elasticEnergyDensity(const tensor::Expr& strain, const tensor::Expr& youngModulus,
                                                 const tensor::Expr& poissonRatio, bool planeStress = false);
 
+/// Membrane moduli in N/m, bending rigidity in N m, areal mass in kg/m².
+/// Grain angle in radians from the first tangent. Damping is a relaxation time in seconds.
+struct FabricMaterial {
+    float areaDensity = .2f, warpStiffness = 1200, weftStiffness = 800, shearStiffness = 150;
+    float bendingStiffness = .002f, damping = .002f, grainAngle = 0;
+    float coupling = 0;  ///< Cross modulus for isotropic plane stress.
+};
+
+/// Per-quadrature-point symbolic area, strain and curvature changes for custom energies.
+struct FabricStrain {
+    tensor::Expr area, warp, weft, shear, kuu, kuv, kvv;
+    HOTFISH_PUBLIC tensor::Expr energy(const tensor::Expr& warpStiffness, const tensor::Expr& weftStiffness,
+                                       const tensor::Expr& shearStiffness, const tensor::Expr& bendingStiffness,
+                                       const tensor::Expr& coupling) const;
+};
+
+/// Bilinearly sample a grayscale image at the control sites, with v=1 at the top.
+HOTFISH_PUBLIC std::vector<float> surfaceWeights(const geom::BSplineSurface& panel, std::span<const char> encodedImage);
+
+/// Zero weight releases the anchor and one enforces it exactly. In between,
+/// effective stiffness is stiffness * weight / (1 - weight). Damping is in seconds.
+struct PinSettings {
+    float weight = 1, stiffness = 5000, damping = .02f;
+};
+enum class Constraint : uint32_t {};
+enum class PanelEdge { uMin, uMax, vMin, vMax };
+enum class SeamType { stitched, elastic, smooth, creased };
+struct SeamSettings {
+    SeamType type = SeamType::stitched;
+    bool reverse = false;
+    std::array<float, 2> rangeA{0, 1}, rangeB{0, 1};
+    float stiffness = 5000, angle = 0, bendingStiffness = .01f;
+    uint32_t samples = 0;
+};
+
 /// Settings for the block descent solve and augmented-Lagrangian constraints.
 struct AVBD {
     uint32_t iterations = 8; ///< Maximum block sweeps per substep.
@@ -300,6 +335,31 @@ public:
     /// Add an indexed, oriented rest surface with uniform thickness in metres.
     HOTFISH_PUBLIC DeformableBody addShell(const geom::TriangleMesh& restMesh, ElasticMaterial material = {},
                                            float thickness = 0.001f, Pose pose = {}, ContactMaterial contact = {});
+    /// Add a spline shell with independent collision intervals in u and v (zero selects automatic).
+    HOTFISH_PUBLIC DeformableBody addShell(const geom::BSplineSurface& panel, FabricMaterial material = {},
+                                           float thickness = .001f, Pose pose = {}, ContactMaterial contact = {},
+                                           std::array<uint32_t, 2> collisionResolution = {});
+    HOTFISH_PUBLIC DeformableBody addShell(const geom::BSplineSurface& panel, ElasticMaterial material,
+                                           float thickness = .001f, Pose pose = {}, ContactMaterial contact = {},
+                                           std::array<uint32_t, 2> collisionResolution = {});
+    HOTFISH_PUBLIC FabricStrain fabricStrain(DeformableBody body, const tensor::Expr& positions) const;
+    HOTFISH_PUBLIC tensor::Expr fabricEnergy(DeformableBody body, const tensor::Expr& positions) const;
+    HOTFISH_PUBLIC const geom::BSplineSurface& panel(DeformableBody body) const;
+    HOTFISH_PUBLIC Constraint pinVertices(DeformableBody body, std::span<const uint32_t> indices,
+                                          std::span<const float> weights, PinSettings settings = {});
+    /// Attach controls to rest positions. The stiffness per unit area is integrated over each basis function.
+    HOTFISH_PUBLIC Constraint pinSurface(DeformableBody body, std::span<const float> weights = {},
+                                         PinSettings settings = {});
+    /// Supply one world-space target for each control, in u-fast order.
+    HOTFISH_PUBLIC Constraint attachSurface(DeformableBody body, std::span<const Vec3> targets,
+                                            std::span<const float> weights = {}, PinSettings settings = {});
+    HOTFISH_PUBLIC Constraint pinEdge(DeformableBody body, PanelEdge edge, PinSettings settings = {});
+    /// Constrain the evaluated surface at a normalized parameter pair.
+    HOTFISH_PUBLIC Constraint pinPoint(DeformableBody body, std::array<float, 2> uv, PinSettings settings = {});
+    HOTFISH_PUBLIC Constraint attachPoint(DeformableBody body, std::array<float, 2> uv, RigidBody rigid,
+                                          Vec3 localPoint, PinSettings settings = {});
+    HOTFISH_PUBLIC Constraint addSeam(DeformableBody a, PanelEdge edgeA, DeformableBody b, PanelEdge edgeB,
+                                      SeamSettings settings = {});
     /// Add a tetrahedral rest mesh and derive its collision boundary.
     HOTFISH_PUBLIC DeformableBody addSolid(std::span<const Vec3> vertices, std::span<const Tetrahedron> tetrahedra,
                                            ElasticMaterial material = {}, Pose pose = {}, ContactMaterial contact = {});
@@ -343,6 +403,26 @@ struct StepInputs {
     std::optional<KinematicTargets> kinematicTargets;
     /// Packed (batch, bodies, 6) world force and torque about the centre of mass.
     std::optional<tensor::TensorView> loads = {};
+};
+
+/// A regular GPU render grid bound to one world's control-point storage.
+class SampledSurface {
+public:
+    struct Impl;
+    HOTFISH_PUBLIC explicit SampledSurface(std::unique_ptr<Impl> impl);
+    HOTFISH_PUBLIC ~SampledSurface();
+    HOTFISH_PUBLIC void record(DrawContext& frame) const;
+    HOTFISH_PUBLIC void update() const;
+    HOTFISH_PUBLIC const tensor::Tensor& positions() const;
+    HOTFISH_PUBLIC const tensor::Tensor& normals() const;
+    HOTFISH_PUBLIC const tensor::Tensor& tangents() const;
+    HOTFISH_PUBLIC const std::vector<Vec3>& restPositions() const;
+    HOTFISH_PUBLIC const std::vector<Vec3>& restNormals() const;
+    HOTFISH_PUBLIC const std::vector<std::array<float, 2>>& texcoords() const;
+    HOTFISH_PUBLIC const std::vector<std::array<uint32_t, 3>>& triangles() const;
+
+private:
+    std::unique_ptr<Impl> impl;
 };
 
 /// GPU state and solver for a compiled physics model.
@@ -394,6 +474,15 @@ public:
     HOTFISH_PUBLIC tensor::TensorView pose(RigidBody body, uint32_t instance = 0) const;
     /// Read a strided (2, 3) view of linear and angular velocity in world space.
     HOTFISH_PUBLIC tensor::TensorView rigidVelocity(RigidBody body, uint32_t instance = 0) const;
+    /// Sample a regular grid of intervals. Keep the world alive while using the grid.
+    HOTFISH_PUBLIC std::unique_ptr<SampledSurface> sampleSurface(DeformableBody body,
+                                                                 std::array<uint32_t, 2> resolution,
+                                                                 uint32_t instance = 0) const;
+    /// Update all instances of this constraint with one value per row.
+    HOTFISH_PUBLIC void setConstraintWeights(Constraint constraint, std::span<const float> weights);
+    HOTFISH_PUBLIC void setConstraintTargets(Constraint constraint, std::span<const Vec3> targets);
+    HOTFISH_PUBLIC void setConstraintWeights(Constraint constraint, const tensor::TensorView& weights);
+    HOTFISH_PUBLIC void setConstraintTargets(Constraint constraint, const tensor::TensorView& targets);
     /// Storage for all deformable positions, with a leading batch dimension.
     HOTFISH_PUBLIC const tensor::Tensor& positionTensor() const;
     /// Bind live state in functional layout without a host read. Reuse the binding after each step.

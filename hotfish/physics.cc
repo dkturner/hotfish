@@ -4,7 +4,7 @@
 #define HOTFISH_SAUCE
 #include <hotfish/physics.hpp>
 #include "common.hpp"
-#include "physics_joints.hpp"
+#include "physics_fabric.hpp"
 
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
@@ -100,7 +100,7 @@ constexpr Index absent = std::numeric_limits<Index>::max();
 constexpr Index samplesPerPair = 8;
 // Matches the flags and history layout in physics.comp.
 constexpr Index probeTree = 4, continuous = 8, warmStart = 16, externalLoads = 32;
-constexpr Index softPairsFlag = 64, selfContactFlag = 128, solidFlag = 256;
+constexpr Index softPairsFlag = 64, selfContactFlag = 128, solidFlag = 256, witnessFlag = 512;
 constexpr Index historyWords = 1 + 4 * samplesPerPair;
 
 using detail::JointDefinition;
@@ -253,6 +253,20 @@ public:
     std::array<Index, 6> targetParameters{};
     ComputePipeline* targetPipeline = nullptr;
     std::vector<Index> colorEnds;
+    std::shared_ptr<detail::FabricPass> fabric;
+
+    std::array<ComputeBinding, 10> fabricBindings() const {
+        return {bindings[0],
+                bindings[1],
+                bindings[2],
+                bindings[3],
+                ComputeBinding{fabric->data, ComputeAccess::read},
+                ComputeBinding{fabric->targets, ComputeAccess::readWrite},
+                ComputeBinding{fabric->weights, ComputeAccess::readWrite},
+                ComputeBinding{fabric->multipliers, ComputeAccess::readWrite},
+                ComputeBinding{bindings[9].region, ComputeAccess::read},
+                bindings[3]};
+    }
 
     static std::array<uint32_t, 3> workgroups(uint32_t invocations) {
         const auto groups = (invocations - 1) / 32 + 1;
@@ -275,7 +289,7 @@ public:
                 append(ComputeDispatch{targetPipeline, targetBindings, std::as_bytes(std::span(targetParameters)),
                                        workgroups(targetParameters[0])});
         };
-        if (colorEnds.empty()) {
+        if (!fabric && colorEnds.empty()) {
             std::array<ComputeDispatch, 4> passes;
             size_t count = 0;
             prepare([&](ComputeDispatch pass) { passes[count++] = pass; });
@@ -294,15 +308,44 @@ public:
             pc.batch[3] = count;
             passes.push_back(command(pc));
         };
+        // The same interpolation and projection passes bracket either AVBD schedule.
+        std::array<ComputeBinding, 10> storage{};
+        std::vector<std::array<Index, 8>> uniforms;
+        if (fabric) {
+            storage = fabricBindings();
+            for (Index mode = 0; mode < 5 + fabric->colorSizes.size(); ++mode)
+                uniforms.push_back({parameters.counts[0], parameters.counts[1], parameters.batch[1],
+                                    parameters.steps[0], mode, std::bit_cast<Index>(parameters.timing[3]),
+                                    parameters.offsets[2], parameters.search[2]});
+        }
+        auto fabricPass = [&](Index mode, Index groups = 1) {
+            const auto y = std::min(groups, 65535u);
+            passes.push_back({fabric->pipeline,
+                              storage,
+                              std::as_bytes(std::span(uniforms[mode])),
+                              {parameters.batch[0], y, (groups - 1) / y + 1}});
+        };
         for (Index step = 0; step < parameters.steps[1]; ++step) {
-            emit(3, step); // Prediction, contact generation and indexing.
-            for (Index iteration = 0; iteration < parameters.steps[0]; ++iteration) {
-                Index first = 0;
-                for (const auto end : colorEnds) {
-                    emit(4, first, end-first);
-                    first = end;
+            if (fabric && fabric->realCount < parameters.counts[0]) fabricPass(0);
+            if (colorEnds.empty()) {
+                // Modes 7 and 8 run one substep, clearing counters only for the first.
+                emit(step ? 8 : 7, 0, parameters.batch[0]);
+            } else {
+                emit(3, step);  // Prediction, contact generation and indexing.
+                for (Index iteration = 0; iteration < parameters.steps[0]; ++iteration) {
+                    Index first = 0;
+                    for (const auto end : colorEnds) {
+                        emit(4, first, end - first);
+                        first = end;
+                    }
+                    emit(iteration + 1 == parameters.steps[0] ? 6 : 5, step);
                 }
-                emit(iteration+1 == parameters.steps[0] ? 6 : 5, step);
+            }
+            if (fabric) {
+                fabricPass(1);
+                for (Index sweep = 0; sweep < parameters.steps[0]; ++sweep)
+                    for (Index c = 0; c < fabric->colorSizes.size(); ++c) fabricPass(5 + c, fabric->colorSizes[c]);
+                fabricPass(4);
             }
         }
         if (needsBackup) passes.push_back(command(restore));
@@ -508,6 +551,7 @@ struct Model::Impl {
     std::vector<RigidDefinition> rigid;
     std::vector<SoftRange> soft;
     detail::SoftTopology topology;
+    detail::FabricModel fabric;
     std::vector<JointDefinition> joints;
     std::vector<detail::BodyPair> exclusions;
     Index motors = 0;
@@ -854,6 +898,8 @@ std::array<tensor::Expr, 6> Model::coupledStep(const std::array<tensor::Expr, 6>
     const std::optional<tensor::Expr>& actions, float dt, RigidContactSettings contact,
     const std::optional<tensor::Expr>& frictionScale, const std::optional<tensor::Expr>& elasticityScale,
     const std::optional<tensor::Expr>& forces, const std::optional<tensor::Expr>& torques) const {
+    if (!impl->fabric.panels.empty() || !impl->fabric.constraints.empty())
+        throw std::invalid_argument("spline shells and weighted constraints require World stepping");
     if (impl->rigid.empty() || impl->soft.empty())
         throw std::invalid_argument("coupled_step requires rigid and deformable bodies");
     impl->validateDeformables();
@@ -901,6 +947,167 @@ DeformableBody Model::addShell(const geom::TriangleMesh& mesh, ElasticMaterial m
         checkPositive(mass, "shell vertex mass");
     addHinges(shell);
     return impl->appendSoft(shell);
+}
+
+DeformableBody Model::addShell(const geom::BSplineSurface& surface, FabricMaterial material, float thickness, Pose pose,
+                               ContactMaterial contact, std::array<uint32_t, 2> resolution) {
+    checkPositive(thickness, "shell thickness");
+    checkContact(contact);
+    pose = checkedPose(pose);
+    SoftDefinition shell{{}, {}, {}, {}, contact, thickness, glm::vec4(0)};
+    auto points = surface.controlPoints();
+    for (auto& p : points) {
+        shell.vertices.push_back(transform(pose, asGlm(p)));
+        p = asArray(shell.vertices.back());
+    }
+    detail::Panel panel({std::move(points), surface.knotsU(), surface.knotsV(), surface.degree()}, material,
+                        indexOf(impl->topology.vertices.size()), contact, thickness, resolution);
+    for (auto area : panel.areas) {
+        checkPositive(area * material.areaDensity, "control mass");
+        shell.masses.push_back(area * material.areaDensity);
+    }
+    auto body = impl->appendSoft(shell);
+    impl->fabric.panels.emplace(Index(body), std::move(panel));
+    return body;
+}
+
+DeformableBody Model::addShell(const geom::BSplineSurface& surface, ElasticMaterial m, float thickness, Pose pose,
+                               ContactMaterial contact, std::array<uint32_t, 2> resolution) {
+    if (m.law != ElasticLaw::StVK) throw std::invalid_argument("spline shells require StVK elasticity");
+    const auto k = elasticity(m.youngModulus, m.poissonRatio, thickness);
+    const float modulus = m.youngModulus * thickness / (1 - m.poissonRatio * m.poissonRatio);
+    FabricMaterial material{
+        m.density * thickness,   modulus, modulus, k.y * thickness, modulus * thickness * thickness / 12, m.damping, 0,
+        modulus * m.poissonRatio};
+    return addShell(surface, material, thickness, pose, contact, resolution);
+}
+
+const geom::BSplineSurface& Model::panel(DeformableBody body) const {
+    return impl->fabric.panels.at(Index(body)).surface;
+}
+
+Constraint Model::pinVertices(DeformableBody body, std::span<const uint32_t> indices, std::span<const float> weights,
+                              PinSettings settings) {
+    auto range = impl->soft.at(Index(body));
+    if (!weights.empty() && weights.size() != indices.size())
+        throw std::invalid_argument("expected one weight per pinned vertex");
+    std::vector<detail::Anchor> rows(indices.size());
+    for (size_t j = 0; j < rows.size(); ++j) {
+        if (indices[j] >= range.count) throw std::out_of_range("pin vertex is out of range");
+        auto i = range.first + indices[j];
+        rows[j].controls[i][0] = 1;
+        rows[j].target = impl->topology.vertices[i].rest;
+        rows[j].pin = settings;
+        if (!weights.empty()) rows[j].pin.weight = weights[j];
+    }
+    return impl->fabric.add(std::move(rows));
+}
+
+Constraint Model::pinSurface(DeformableBody body, std::span<const float> weights, PinSettings settings) {
+    return attachSurface(body, panel(body).controlPoints(), weights, settings);
+}
+
+Constraint Model::attachSurface(DeformableBody body, std::span<const Vec3> targets, std::span<const float> weights,
+                                PinSettings settings) {
+    const auto& p = impl->fabric.panels.at(Index(body));
+    if (targets.size() != p.areas.size() || (!weights.empty() && weights.size() != p.areas.size()))
+        throw std::invalid_argument("expected one target and weight per control");
+    std::vector<detail::Anchor> rows(targets.size());
+    for (size_t i = 0; i < rows.size(); ++i) {
+        auto& row = rows[i];
+        row.controls[p.first + i][0] = 1;
+        row.target = targets[i];
+        row.pin = settings;
+        row.pin.stiffness *= p.areas[i];
+        if (!weights.empty()) row.pin.weight = weights[i];
+    }
+    return impl->fabric.add(std::move(rows));
+}
+
+namespace {
+detail::Anchor pointRow(const detail::Panel& p, detail::UV uv, PinSettings settings) {
+    detail::Anchor row;
+    row.pin = settings;
+    for (auto w : p.surface.basis(uv[0], uv[1]))
+        if (w.value != 0) row.controls[p.first + w.index][0] = w.value;
+    return row;
+}
+
+bool alongV(PanelEdge e) { return e == PanelEdge::uMin || e == PanelEdge::uMax; }
+bool high(PanelEdge e) { return e == PanelEdge::uMax || e == PanelEdge::vMax; }
+detail::UV edgeUV(PanelEdge e, float t) {
+    return alongV(e) ? detail::UV{float(high(e)), t} : detail::UV{t, float(high(e))};
+}
+}  // namespace
+
+Constraint Model::pinPoint(DeformableBody body, detail::UV uv, PinSettings settings) {
+    auto row = pointRow(impl->fabric.panels.at(Index(body)), uv, settings);
+    row.target = panel(body).evaluate(uv[0], uv[1]);
+    return impl->fabric.add({row});
+}
+
+Constraint Model::attachPoint(DeformableBody body, detail::UV uv, RigidBody rigid, Vec3 localPoint,
+                              PinSettings settings) {
+    if (Index(rigid) >= impl->rigid.size()) throw std::out_of_range("unknown attachment body");
+    auto row = pointRow(impl->fabric.panels.at(Index(body)), uv, settings);
+    row.target = localPoint;
+    row.rigid = Index(rigid);
+    return impl->fabric.add({row});
+}
+
+Constraint Model::pinEdge(DeformableBody body, PanelEdge edge, PinSettings settings) {
+    auto [u, v] = panel(body).shape();
+    std::vector<Index> indices;
+    for (Index i = 0; i < (alongV(edge) ? v : u); ++i)
+        indices.push_back(alongV(edge) ? i * u + (high(edge) ? u - 1 : 0) : i + (high(edge) ? (v - 1) * u : 0));
+    return pinVertices(body, indices, {}, settings);
+}
+
+Constraint Model::addSeam(DeformableBody a, PanelEdge edgeA, DeformableBody b, PanelEdge edgeB, SeamSettings s) {
+    for (auto range : {s.rangeA, s.rangeB})
+        if (!(range[0] >= 0 && range[0] < range[1] && range[1] <= 1))
+            throw std::invalid_argument("seam ranges must increase within [0,1]");
+    const auto& A = impl->fabric.panels.at(Index(a));
+    const auto& B = impl->fabric.panels.at(Index(b));
+    const Index n =
+        s.samples ? s.samples : 2 * std::max(A.surface.shape()[alongV(edgeA)], B.surface.shape()[alongV(edgeB)]) + 1;
+    if (n < 2 || !std::isfinite(s.angle)) throw std::invalid_argument("invalid seam sampling or angle");
+    std::vector<detail::Anchor> rows;
+    for (Index i = 0; i < n; ++i) {
+        float t = float(i) / (n - 1);
+        detail::Anchor stitch, fold;
+        const auto addSide = [&](const detail::Panel& p, PanelEdge e, detail::UV range, int side, float f) {
+            auto [u, v] = edgeUV(e, std::lerp(range[0], range[1], f));
+            auto d = p.surface.derivatives(u, v);
+            auto inward = asGlm(alongV(e) ? d.du : d.dv);
+            auto tangent = asGlm(alongV(e) ? d.dv : d.du);
+            float length = glm::length(tangent);
+            auto T = tangent / length;
+            auto normal = inward - glm::dot(inward, T) * T;
+            float scale = (high(e) ? -1.f : 1.f) / glm::length(normal);
+            if (!std::isfinite(scale)) throw std::invalid_argument("degenerate seam tangent");
+            for (auto w : p.surface.basis(u, v)) {
+                auto id = p.first + w.index;
+                stitch.controls[id][0] += side ? -w.value : w.value;
+                float along = (alongV(e) ? w.dv : w.du) / length;
+                fold.controls[id][side] += scale * ((alongV(e) ? w.du : w.dv) - along * glm::dot(inward, T));
+                if (!side) fold.controls[id][2] += along;
+            }
+            return length * (range[1] - range[0]);
+        };
+        float length = addSide(A, edgeA, s.rangeA, 0, t);
+        length += addSide(B, edgeB, s.rangeB, 1, s.reverse ? 1 - t : t);
+        float measure = length * (i && i + 1 < n ? .5f : .25f) / (n - 1);
+        stitch.pin = {s.type == SeamType::elastic ? .5f : 1.f, s.stiffness * measure, 0};
+        rows.push_back(std::move(stitch));
+        if (s.type == SeamType::smooth || s.type == SeamType::creased) {
+            fold.fold = true;
+            fold.angle = s.type == SeamType::creased ? s.angle : 0;
+            fold.pin = {.5f, s.bendingStiffness * measure, 0};
+            rows.push_back(std::move(fold));
+        }
+    }
+    return impl->fabric.add(std::move(rows));
 }
 
 DeformableBody Model::addSolid(std::span<const Vec3> vertices, std::span<const Tetrahedron> tetrahedra,
@@ -992,6 +1199,57 @@ void Model::attachVertexWithSettings(DeformableBody body, uint32_t vertex, Rigid
     impl->topology.attachments.push_back({range.first + vertex, Index(rigid), localPoint, settings});
 }
 
+FabricStrain Model::fabricStrain(DeformableBody body, const tensor::Expr& positions) const {
+    using namespace tensor;
+    const auto& p = impl->fabric.panels.at(Index(body));
+    const auto n = indexOf(p.quadrature.size()), width = indexOf(p.quadrature.front().basis.size());
+    if (positions.shape() != Shape{indexOf(p.areas.size()), 3} || positions.dtype() != DType::float32)
+        throw std::invalid_argument("expected float32 (control_count,3) positions");
+    std::vector<Index> indices;
+    std::vector<float> area, rest, derivatives;
+    for (const auto& row : p.quadrature) {
+        area.push_back(row.area);
+        rest.insert(rest.end(), row.curvature.begin(), row.curvature.end());
+        for (auto w : row.basis) {
+            indices.push_back(w.index);
+            derivatives.insert(derivatives.end(), {w.du, w.dv, w.duu, w.duv, w.dvv});
+        }
+    }
+    const auto X = gather(positions, constant({n, width}, indices));
+    const auto D = constant({n, width, 5}, derivatives);
+    auto column = [&](Index k) { return materialize(sum(X * unsqueeze(select(D, 2, k), 2), 1)); };
+    auto U = column(0), V = column(1);
+    auto dot = [](const Expr& a, const Expr& b) { return sum(a * b, 1); };
+    std::vector<Expr> components;
+    for (Index i = 0; i < 3; ++i) {
+        Index j = (i + 1) % 3, k = (i + 2) % 3;
+        components.push_back(unsqueeze(select(U, 1, j) * select(V, 1, k) - select(U, 1, k) * select(V, 1, j), 1));
+    }
+    auto N = materialize(concat(components, 1));
+    N = materialize(N / unsqueeze(sqrt(maximum(dot(N, N), Expr(1e-20f))), 1));
+    auto K = constant({n, 3}, rest);
+    auto bending = [&](Index k) { return dot(N, column(k + 2)) - select(K, 1, k); };
+    return {constant({n}, area), .5f * (dot(U, U) - 1.f), .5f * (dot(V, V) - 1.f), dot(U, V), bending(0), bending(1),
+            bending(2)};
+}
+
+tensor::Expr FabricStrain::energy(const tensor::Expr& warpStiffness, const tensor::Expr& weftStiffness,
+                                  const tensor::Expr& shearStiffness, const tensor::Expr& bendingStiffness,
+                                  const tensor::Expr& coupling) const {
+    auto membrane = warpStiffness * warp * warp + weftStiffness * weft * weft + shearStiffness * shear * shear +
+                    2.f * coupling * warp * weft;
+    auto bending = bendingStiffness * (kuu * kuu + 2.f * kuv * kuv + kvv * kvv);
+    return .5f * tensor::sum(area * (membrane + bending), 0);
+}
+
+tensor::Expr Model::fabricEnergy(DeformableBody body, const tensor::Expr& positions) const {
+    const auto& m = impl->fabric.panels.at(Index(body)).fabric;
+    using tensor::Expr;
+    return fabricStrain(body, positions)
+        .energy(Expr(m.warpStiffness), Expr(m.weftStiffness), Expr(m.shearStiffness), Expr(m.bendingStiffness),
+                Expr(m.coupling));
+}
+
 tensor::Expr Model::elasticEnergy(DeformableBody body, const tensor::Expr& positions,
                                   const tensor::Expr& young, const tensor::Expr& poisson) const {
     using namespace tensor;
@@ -1001,6 +1259,10 @@ tensor::Expr Model::elasticEnergy(DeformableBody body, const tensor::Expr& posit
     if (!young.shape().empty() || !poisson.shape().empty())
         throw std::invalid_argument("elastic energy requires scalar material parameters");
 
+    if (impl->fabric.panels.contains(Index(body))) {
+        auto k = young*rest.thickness/(1.f-poisson*poisson);
+        return fabricStrain(body,positions).energy(k,k,.5f*k*(1.f-poisson),k*(rest.thickness*rest.thickness/12),k*poisson);
+    }
     const bool planeStress = rest.thickness > 0;
     const Index dimensions = planeStress ? 2 : 3;
     const Index corners = dimensions + 1;
@@ -1054,6 +1316,8 @@ struct World::Impl {
     Device* device;
     Parameters parameters{};
     RepeatedStep solver{};
+    Index realCount;
+    std::map<Index,geom::BSplineSurface> panels;
     enum class Schedule { batched, smallRigid, busy };
     Schedule schedule = Schedule::batched;
     const bool reportContacts;
@@ -1090,7 +1354,17 @@ struct World::Impl {
         };
         std::unordered_map<const geom::SignedDistanceField*, PackedGrid> grids;
         model.validateDeformables();
-        const auto& topology = model.topology;
+        realCount = indexOf(model.topology.vertices.size());
+        detail::SoftTopology extended;
+        if (!model.fabric.panels.empty() || !model.fabric.constraints.empty()) {
+            if (batch > 65535)
+                throw std::invalid_argument("fabric supports at most 65535 worlds per batch");
+            extended = model.topology;
+            solver.fabric = std::make_shared<detail::FabricPass>(*resources, model.fabric, extended, batch,
+                                      !model.rigid.empty() || settings.softContactDistance > 0);
+            for (const auto& [id,p] : model.fabric.panels) panels.emplace(id,p.surface);
+        }
+        const auto& topology = solver.fabric ? extended : model.topology;
         soft = model.soft;
         for (const auto& coeff : topology.materials) {
             // Solids have no bending term. A negative entry selects Neo-Hookean stress.
@@ -1268,7 +1542,7 @@ struct World::Impl {
         // contacts per body. State checkpointing includes the entire cache.
         const uint64_t history = settings.warmStart ? uint64_t(historyWords) * bodyCount : 0;
         const auto stride = indexOf(std::max<std::size_t>(1, 3ull * vertexCount + 6ull * bodyCount +
-                                                         soft.size() + jointCount + model.motors + history));
+                                                         soft.size() + jointCount + model.motors + history + vertexCount - realCount));
         indexOf(std::size_t(stride) * batch);
         indexOf(std::size_t(vertexCount) * batch * 3);
         indexOf(std::size_t(bodyCount) * batch * 7);
@@ -1279,7 +1553,7 @@ struct World::Impl {
             if (batch != 1 || vertexCount == 0)
                 throw std::invalid_argument("multi-workgroup AVBD requires one world with deformable vertices");
             solver.colorEnds = packVertexColors(vertices, elements, incidence);
-        } else if (batch == 1) {
+        } else if (batch == 1 && !solver.fabric) {
             if (vertexCount == 0 && bodyCount >= 2 && bodyCount <= 32 && jointCount <= 64)
                 schedule = Schedule::smallRigid;
             else if ((vertexCount >= 32 || bodyCount >= 32) && settings.softContactDistance == 0) {
@@ -1333,10 +1607,11 @@ struct World::Impl {
             }
             table.push_back({start, indexOf(table.size() - start), 0, 0});
         }
+        if (vertexCount != realCount) table.push_back({realCount});
         const auto searchTable = indexOf(table.size());
         table.push_back({rigidNodes, searchNodes, planeTable, indexOf(planes.size())});
         append(trees);
-        const Index worldFlags = Index(hasMovableElasticVertex) | (Index(reportContacts) << 1) |
+        const Index worldFlags = (vertexCount != realCount ? witnessFlag : 0u) | Index(hasMovableElasticVertex) | (Index(reportContacts) << 1) |
                                  (settings.broadPhase ? probeTree : 0) | (settings.continuous ? continuous : 0) |
                                  (settings.warmStart ? warmStart : 0) | (settings.softContactDistance > 0 ? softPairsFlag : 0) |
                                  (settings.selfContact ? selfContactFlag : 0) | (!topology.elements[1].empty() ? solidFlag : 0);
@@ -1346,7 +1621,7 @@ struct World::Impl {
                       {model.gravity[0], model.gravity[1], model.gravity[2], 0},
                       {rjo, jointCount, model.motors, 0}, {searchTable, 0, 0, 0}};
         const auto flags = Flag::Storage | (cudaShared ? Flag::CudaShared : Flag::Shared);
-        positions = std::make_unique<tensor::Tensor>(*resources, tensor::Shape{batch, std::max(1u, vertexCount), 3},
+        positions = std::make_unique<tensor::Tensor>(*resources, tensor::Shape{batch, std::max(1u, realCount), 3},
                                                      flags | Flag::Vertices);
         poses = std::make_unique<tensor::Tensor>(*resources, tensor::Shape{batch, std::max(1u, bodyCount), 7}, flags);
         jointReadings = std::make_unique<tensor::Tensor>(*resources, tensor::Shape{batch, std::max(1u, jointCount), 2}, flags);
@@ -1366,7 +1641,7 @@ struct World::Impl {
                            ComputeBinding{jointReadings->view().region(), ComputeAccess::write},
                            ComputeBinding{contactForces->view().region(), ComputeAccess::readWrite},
                            {}, {}, ComputeBinding{collisionStats->view().region(), ComputeAccess::readWrite},
-                           ComputeBinding{solverStats->view().region(), ComputeAccess::write}};
+                           ComputeBinding{solverStats->view().region(), ComputeAccess::readWrite}};
         // Unused optional inputs still need valid Vulkan descriptor bindings.
         solver.bindings[8] = {BufferRegion{solver.bindings[3].region.buffer, 0, sizeof(Word)}, ComputeAccess::read};
         solver.bindings[12] = solver.bindings[8];
@@ -1451,6 +1726,25 @@ struct World::Impl {
             buffer->getData(reportOffset + reportRowsOffset(parameters.batch[0], capacity, instance),
                             reinterpret_cast<char*>(rows.data()), rows.size() * sizeof(ReportRow));
         return rows;
+    }
+
+    detail::FabricPass::Range constraintRange(Constraint id) const {
+        if (!solver.fabric) throw std::out_of_range("world has no fabric constraints");
+        return solver.fabric->ranges.at(Index(id));
+    }
+
+    void copyConstraint(Constraint id, const tensor::TensorView& view, bool targets) {
+        auto [first, n] = constraintRange(id);
+        view.requireFrame(nullptr);
+        auto shape = targets ? tensor::Shape{n, 3} : tensor::Shape{n};
+        if (view.dtype() != DType::float32 || !view.isPacked() || view.shape() != shape)
+            throw std::invalid_argument("expected packed float32 constraint rows");
+        const Index width = targets ? 3 : 1;
+        std::array<Index, 8> pc{first * width, n * width, 0, 0, targets ? 3u : 2u};
+        std::lock_guard lock(submissionMutex);
+        auto storage = solver.fabricBindings();
+        storage[9] = {view.region(), ComputeAccess::read};
+        device->dispatch({solver.fabric->pipeline, storage, std::as_bytes(std::span(pc)), {(pc[1] + 63) / 64, 1, 1}});
     }
 
     Parameters forStep(float dt, uint32_t substeps) const {
@@ -1671,7 +1965,7 @@ StateBinding World::bindStateImpl(std::string_view prefix, tensor::StreamGraph* 
                                velocities(bodies, 3 * vertices + 4, 6), velocities(bodies, 3 * vertices + 5, 6)};
     }
     if (vertices)
-        binding.state.deformable = {bind("world_positions", impl->positions->view()), velocities(vertices, 2, 3)};
+        binding.state.deformable = {bind("world_positions", impl->positions->view()), velocities(impl->realCount, 2, 3)};
     return binding;
 }
 
@@ -1800,7 +2094,8 @@ void World::setRigidState(RigidBody body, Pose pose, Vec3 linear, Vec3 angular, 
     impl->state->setData(offset, velocities.begin(), velocities.end());
     if (impl->parameters.steps[3] & warmStart) {
         const auto bodies = impl->parameters.counts[1];
-        const auto first = (size_t(instance) + 1) * impl->parameters.batch[1] - size_t(historyWords) * bodies;
+        const auto first = (size_t(instance) + 1) * impl->parameters.batch[1] - size_t(historyWords) * bodies
+                         - (impl->parameters.counts[0] - impl->realCount);
         const std::vector<Word> empty(bodies);
         impl->state->setData(first * sizeof(Word), empty.begin(), empty.end());
     }
@@ -1834,6 +2129,7 @@ void World::setVertexVelocities(DeformableBody body, std::span<const Vec3> veloc
 void World::setElasticity(DeformableBody body, float young, float poisson, uint32_t instance) {
     impl->checkInstance(instance);
     const auto& range = impl->soft.at(Index(body));
+    if (impl->panels.contains(Index(body))) throw std::invalid_argument("fabric coefficients are compiled into the world");
     auto k = elasticity(young, poisson, range.thickness);
     if (range.law == ElasticLaw::StableNeoHookean) k.z = -1;
     k.w = range.damping;
@@ -1878,6 +2174,36 @@ tensor::TensorView World::rigidVelocity(RigidBody body, uint32_t instance) const
     const auto offset = impl->velocityOffset(body, instance);
     return tensor::TensorView({impl->state, offset, 7 * sizeof(float)}, {2, 3}, {4, 1});
 }
+std::unique_ptr<SampledSurface> World::sampleSurface(DeformableBody body, std::array<Index, 2> resolution,
+                                                     Index instance) const {
+    impl->checkInstance(instance);
+    auto offset = instance * impl->realCount + impl->soft.at(Index(body)).first;
+    return detail::sample(*impl->resources, impl->panels.at(Index(body)), *impl->positions, offset, resolution);
+}
+
+void World::setConstraintWeights(Constraint id, std::span<const float> weights) {
+    auto range = impl->constraintRange(id);
+    if (weights.size() != range.count || !std::ranges::all_of(weights, [](float w) { return w >= 0 && w <= 1; }))
+        throw std::invalid_argument("expected one weight in [0,1] per constraint row");
+    std::lock_guard lock(impl->submissionMutex);
+    impl->device->waitIdle();
+    impl->solver.fabric->weights.buffer->setData(range.first * sizeof(float), weights.begin(), weights.end());
+}
+void World::setConstraintTargets(Constraint id, std::span<const Vec3> targets) {
+    auto range = impl->constraintRange(id);
+    if (targets.size() != range.count || !std::ranges::all_of(targets, [](Vec3 p) { return finite(p); }))
+        throw std::invalid_argument("expected one finite target per constraint row");
+    std::lock_guard lock(impl->submissionMutex);
+    impl->device->waitIdle();
+    impl->solver.fabric->targets.buffer->setData(range.first * sizeof(Vec3), targets.begin(), targets.end());
+}
+void World::setConstraintWeights(Constraint id, const tensor::TensorView& weights) {
+    impl->copyConstraint(id, weights, false);
+}
+void World::setConstraintTargets(Constraint id, const tensor::TensorView& targets) {
+    impl->copyConstraint(id, targets, true);
+}
+
 const tensor::Tensor& World::positionTensor() const { return *impl->positions; }
 const tensor::Tensor& World::poseTensor() const { return *impl->poses; }
 const tensor::Tensor& World::jointTensor() const { return *impl->jointReadings; }

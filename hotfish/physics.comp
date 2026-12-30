@@ -32,7 +32,7 @@ layout(std430, binding = 7) WORLD_STORAGE buffer ContactForces { float values[];
 layout(std430, binding = 8) readonly buffer MotorCommands { float values[]; } motorCommands;
 layout(std430, binding = 9) WORLD_STORAGE buffer CollisionScratch { uint words[]; } collisionScratch;
 layout(std430, binding = 10) buffer CollisionStats { uvec4 values[]; } collisionStats;
-layout(std430, binding = 11) writeonly buffer SolverStats { uvec2 values[]; } solverStats;
+layout(std430, binding = 11) buffer SolverStats { uvec2 values[]; } solverStats;
 layout(std430, binding = 12) readonly buffer RigidLoads { float values[]; } rigidLoads;
 layout(push_constant) uniform Parameters {
     uvec4 counts; // Vertices, rigid bodies, faces, contact capacity.
@@ -50,7 +50,7 @@ layout(push_constant) uniform Parameters {
 const uint NONE = 0xffffffffu;
 const uint MOVABLE_ELASTIC = 1u, REPORT_CONTACTS = 2u;
 const uint PROBE_TREE = 4u, CONTINUOUS = 8u, WARM_START = 16u, EXTERNAL_LOADS = 32u;
-const uint SOFT_PAIRS = 64u, SELF_CONTACT = 128u, SOLIDS = 256u;
+const uint SOFT_PAIRS = 64u, SELF_CONTACT = 128u, SOLIDS = 256u, WITNESSES = 512u;
 const uint BOX = 0u, SPHERE = 1u, PLANE = 2u, SDF = 3u;
 const uint DYNAMIC = 0u, STATIC = 1u, KINEMATIC = 2u;
 const uint HINGE = 1u, SLIDER = 2u;
@@ -73,12 +73,17 @@ uint materialState(uint i) { return scratchBase + 3u * pc.counts.x + 6u * pc.cou
 uint jointState(uint i) { return materialState(pc.steps.z + i); }
 uint motorState(uint i) { return jointState(pc.joints.y + i); }
 
+// Collision witnesses live at the end of each environment's private state.
+uint realCount;
+uint witness(uint i) { return scratchBase + pc.batch.y - pc.counts.x + i; }
 vec3 vertex(uint i) {
-    uint j = 3u * (env * max(1u, pc.counts.x) + i);
+    if (i >= realCount && pc.counts.x != 0) return state.values[witness(i)].xyz;
+    uint j = 3u * (env * max(1u, realCount) + i);
     return vec3(positions.values[j], positions.values[j+1], positions.values[j+2]);
 }
 void setVertex(uint i, vec3 p) {
-    uint j = 3u * (env * max(1u, pc.counts.x) + i);
+    if (i >= realCount && pc.counts.x != 0) { state.values[witness(i)] = vec4(p,0); return; }
+    uint j = 3u * (env * max(1u, realCount) + i);
     positions.values[j] = p.x;
     positions.values[j+1] = p.y;
     positions.values[j+2] = p.z;
@@ -1382,7 +1387,7 @@ uint historyHead(uint a, uint b) {
 void saveHistory() {
     clearHistory();
     uint next = historyBase()+pc.counts.y;
-    for (uint i = 0; i < contactCount && next+3u < scratchBase+pc.batch.y; ++i) {
+    for (uint i = 0; i < contactCount && next+3u < witness(realCount); ++i) {
         Contact c = contacts.values[contactBase+i];
         if (c.kind != COLLISION || !rigidEndpoint(c.a) || !rigidEndpoint(c.b)) continue;
         if (dot(c.multiplier.xyz,c.plane.xyz) <= 0) continue;
@@ -1446,8 +1451,8 @@ void checkpoint(bool restore) {
         }
         at += 4;
     }
-    for (uint i = 0; i < 3u*pc.counts.x; ++i,++at) {
-        uint row = env*3u*pc.counts.x+i;
+    for (uint i = 0; i < 3u*realCount; ++i,++at) {
+        uint row = env*3u*realCount+i;
         if (restore) positions.values[row] = uintBitsToFloat(collisionScratch.words[at]);
         else collisionScratch.words[at] = floatBitsToUint(positions.values[row]);
     }
@@ -1562,8 +1567,10 @@ void main() {
 #ifdef COOPERATIVE_WORLD
     const bool split = false;
 #else
-    bool split = pc.search.w >= 3u;
+    bool split = pc.search.w >= 3u && pc.search.w < 7u;
 #endif
+    realCount = (pc.steps.w & WITNESSES) != 0 ? model.words[pc.search.x-1u].x : pc.counts.x;
+    bool interleaved = pc.search.w >= 7u;
     env = split ? 0u : pc.batch.z + world;
     scratchBase = env*pc.batch.y;
     contactBase = env*pc.counts.w;
@@ -1586,8 +1593,8 @@ void main() {
         return;
     }
     if (pc.steps.y != 0 && pc.search.z != 0 && collisionScratch.words[0] != 0) return;
-    if (split && collisionScratch.words[1] != 0) return;
-    if (!split || (pc.search.w == 3u && pc.batch.z == 0)) {
+    if ((split || (interleaved && pc.search.z != 0)) && collisionScratch.words[1] != 0) return;
+    if ((!split && pc.search.w <= 7u) || (pc.search.w == 3u && pc.batch.z == 0)) {
         if (lane == 0) collisionStats.values[env] = uvec4(0);
         for (uint i = lane; i < max(1u,pc.counts.y); i += lanesPerWorld) {
             uint start = forceIndex(i);
@@ -1613,7 +1620,7 @@ void main() {
     uvec4 trees = model.words[pc.search.x];
     listBase = boundsBase+6u*trees.y;
     referencesBase = listBase+pc.counts.x+pc.counts.y+1u;
-    uvec2 work = uvec2(0);
+    uvec2 work = pc.search.w > 7u ? solverStats.values[env] : uvec2(0);
     // Split scratch: contact count, active, changed, free steps, sweeps.
     uint meta = referencesBase+4u*pc.counts.w;
     if (split && pc.search.w == 4u) {
@@ -1691,6 +1698,7 @@ void main() {
             if (lane == 0) finishImpacts();
             exchange();
         }
+        if (interleaved) break;
         if (split) {
             if (pc.batch.z+1u != pc.steps.y) return;
             break;

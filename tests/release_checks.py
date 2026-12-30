@@ -167,6 +167,7 @@ def check_samples(adapter, *, isolated, require_separate_queue=False, timeout=DE
         for name, args in (
             ("background_loading", ["--headless", "--workers", 4, "--loads", 24, *queue_args]),
             ("jelly_cube", ["--check", "--frames", 30]),
+            ("spline_cloth", ["--skirt", "--check", "--frames", 8]),
         ):
             work = Path(directory) / name
             with ZipFile(ROOT / "doc" / "tutorial" / f"hotfish-{name.replace('_', '-')}.zip") as archive:

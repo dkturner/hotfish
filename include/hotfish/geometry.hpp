@@ -7,8 +7,10 @@
 #ifndef INC_HOTFISH_GEOMETRY_HPP
 #define INC_HOTFISH_GEOMETRY_HPP
 
+#include <array>
 #include <cassert>
 #include <cmath>
+#include <cstdint>
 #include <functional>
 #include <iterator>
 #include <memory>
@@ -895,6 +897,46 @@ inline auto mapRange(int begin, int end, MapFn map) {
 struct TriangleMesh;
 struct PolygonMesh;
 template <typename Mesh> class MeshEdit;
+
+/// Clamped, non-rational tensor product surface. Rows follow v, with u varying fastest.
+class BSplineSurface {
+public:
+    using Point = std::array<float, 3>;
+    using Size = std::array<uint32_t, 2>;
+    struct Weight {
+        uint32_t index;
+        float value, du, dv, duu, duv, dvv;
+    };
+    struct Derivatives {
+        Point position, du, dv, duu, duv, dvv;
+    };
+    /// The knot counts determine the control grid dimensions. Coordinates are normalized to [0,1].
+    HOTFISH_PUBLIC BSplineSurface(std::vector<Point> controls, std::vector<float> knotsU, std::vector<float> knotsV,
+                                  Size degree = {3, 3});
+    /// Flat XY rectangle from the origin. Each axis has spans + degree controls.
+    static HOTFISH_PUBLIC BSplineSurface rectangle(float width, float height, Size spans = {1, 1},
+                                                   Size degree = {3, 3});
+    Size degree() const { return degrees; }
+    Size shape() const { return counts; }
+    const std::vector<float>& knotsU() const { return knots[0]; }
+    const std::vector<float>& knotsV() const { return knots[1]; }
+    const std::vector<Point>& controlPoints() const { return controls; }
+    HOTFISH_PUBLIC std::vector<Weight> basis(float u, float v) const;
+    HOTFISH_PUBLIC Derivatives derivatives(float u, float v) const;
+    Point evaluate(float u, float v) const { return derivatives(u, v).position; }
+    HOTFISH_PUBLIC Point normal(float u, float v) const;
+    HOTFISH_PUBLIC TriangleMesh tessellate(uint32_t nu, uint32_t nv) const;
+    void insertKnotU(float u) { insert(0, u); }
+    void insertKnotV(float v) { insert(1, v); }
+    /// Subdivide each nonempty knot span without changing the represented surface.
+    HOTFISH_PUBLIC void refine(uint32_t u, uint32_t v);
+
+private:
+    HOTFISH_PUBLIC void insert(unsigned axis, float t);
+    std::vector<Point> controls;
+    std::array<std::vector<float>, 2> knots;
+    Size degrees, counts;
+};
 
 /// Cutting plane given by dot(normal, point) = offset.
 struct Plane {

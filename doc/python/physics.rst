@@ -59,7 +59,7 @@ half space below local Z = 0.
 
 `ElasticMaterial` supplies density, Young's modulus, and Poisson's ratio
 for both shells and solids. `add_shell()` takes a uniform thickness
-in metres, defaulting to `0.001`, and uses triangular plane-stress membrane
+in metres, defaulting to `0.001`, and for triangle meshes uses plane-stress membrane
 elements and dihedral bending hinges. `add_solid(vertices, tetrahedra, material)`
 uses tetrahedral elastic elements and extracts their boundary faces for contact.
 `pin_vertices()` fixes selected vertices at their initial
@@ -70,6 +70,126 @@ the materials' coefficients.
 Use ``world.set_vertex_velocities(body, velocities, instance=0)`` to set
 one world-space velocity in m/s per deformable vertex, in mesh order.
 Pinned vertices stay fixed. Calling ``world.reset()`` clears the velocities.
+
+Spline fabric and weighted pins
+-------------------------------
+
+Run ``python spline_cloth.py`` from the `spline cloth ZIP`_ for a pleated
+curtain. Add ``--skirt`` to join two curved panels and move their waistband.
+Space pauses, R restarts and dragging orbits the camera. Both modes support
+``--check --frames 30`` without a window. These examples require a build
+that includes ``geom.BSplineSurface``.
+
+.. _spline cloth ZIP: ../tutorial/hotfish-spline-cloth.zip
+
+The knot spans determine the simulation degrees of freedom. Collision and
+render resolutions count intervals independently. This example uses 11 × 13
+controls, 16 × 20 contact intervals and 81 × 101 render vertices.
+
+.. code-block:: python
+
+   from hotfish import direct, geom, physics
+
+   device = direct.Device()
+   panel = geom.BSplineSurface.rectangle(1.2, 1.5, spans=(8, 10), degree=3)
+   fabric = physics.FabricMaterial(area_density=.24, warp_stiffness=800,
+       weft_stiffness=500, shear_stiffness=90, bending_stiffness=.001)
+   model = physics.Model()
+   model.add_static(physics.Plane(), position=(0, 0, -1))
+   cloth = model.add_shell(panel, fabric, collision_resolution=(16, 20))
+
+   def weight(u, v):
+       t = min(1., max(0., (v - .6) / .3))
+       return t*t*(3 - 2*t)
+
+   pins = model.pin_surface(cloth, weight=weight, stiffness=1600, damping=.02)
+   world = model.compile(device)
+   grid = world.sample_surface(cloth, resolution=(80, 100))
+   world.step(1/60, substeps=4)
+   grid.update()
+
+The rectangle starts in the XY plane at the origin. ``pose`` places it in
+the world. For curved rest geometry, supply ``control_points``, clamped
+``knots_u``, ``knots_v`` and degree 2 or 3 per axis. Parameters are normalized
+to [0, 1]. ``panel.shape`` returns ``(nu, nv)``. Flat control index ``j*nu+i``
+has column i along u and row j along v. Use ``evaluate(u, v)``,
+``normal(u, v)`` and ``derivatives(u, v)`` to query rest geometry.
+``insert_knot_u(u)``, ``insert_knot_v(v)`` and ``refine(2, 2)`` preserve shape.
+Refine before adding the panel. Shells require C¹ interior continuity.
+
+Choosing the restraint
+~~~~~~~~~~~~~~~~~~~~~~
+
+* Weight 0 releases a point. Weight 1 holds it exactly. For intermediate
+  weights the spring stiffness is ``stiffness * w / (1 - w)``. A value of
+  .5 uses the specified stiffness. The resulting displacement also depends
+  on load, damping and the neighboring controls.
+* ``pin_surface`` anchors controls to their world-space rest positions.
+  Pass a scalar or callable as ``weight``, an array of shape ``(nv, nu)``
+  or ``(nu*nv,)`` as ``weights``, or a grayscale file as ``weight_map``.
+  Functions and images are sampled at Greville abscissae, the averages of
+  the interior knots of each basis function. White fixes a control and black
+  releases it. Image top corresponds to v = 1. The stiffness is per unit
+  area and scales with the integrated rest area of each control.
+* For animation, use ``attach_surface(cloth, target=controls, weight=weight)``.
+  Update either handle with ``world.set_constraint_targets(pins, xyz)``
+  or ``world.set_constraint_weights(pins, weights)``. All batch instances
+  share these values. Use a flat sequence of rows or a packed float32
+  tensor view of shape ``(N, 3)`` or ``(N,)`` respectively. Updates persist
+  across world resets. The GPU path clamps weights to [0, 1].
+* ``pin_point(cloth, (.3, .8), weight=.7)`` evaluates the surface at that
+  parameter pair. ``pin_edge(cloth, "v_max")`` constrains the boundary
+  controls. ``attach_point(cloth, uv, rigid, local_point)`` couples a surface
+  point to a rigid body in its local frame. Point stiffness is in N/m.
+  Mesh shells and solids also accept ``pin_vertices(body, indices, weights=values)``.
+  Omitting weights and settings retains the original fixed vertices.
+
+Join panels with ``model.add_seam(a, "u_max", b, "u_min", kind="stitched")``.
+Edges can also be ``v_min`` or ``v_max``. Match partial intervals with
+``range_a`` and ``range_b``, and set ``reverse=True`` for opposite directions.
+``elastic`` gives the stitches compliance. ``smooth`` and ``creased`` add
+bending resistance with a rest angle of zero or ``angle`` radians. The
+angle is measured about the increasing tangent of the first edge.
+Seams and interior pins use iterative projections. Increase the number of
+solver iterations if several constraints share controls.
+
+Simulation and rendering
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+``world.positions(cloth)`` contains only the XYZ controls. Contact uses
+a sampled triangle mesh, with corrections transferred back through the
+mass-weighted transpose of interpolation. The default collision resolution
+is twice the control count minus twice the degree per axis.
+Choose enough samples to resolve the smallest collider.
+
+Build a scene mesh from ``grid.rest_positions``, ``grid.triangles``,
+``grid.rest_normals`` and ``grid.texcoords``. Bind ``grid.positions.view``
+and ``grid.normals.view`` as vertex buffers. ``grid.tangents`` follows u.
+In a draw loop record ``world.record(frame, dt, substeps=4)`` followed by
+``grid.record(frame)`` before drawing. For arbitrary samples, use
+``B = panel.basis(uv_pairs)``, then ``B.apply(controls)`` or
+``B.transpose_apply(forces)``. The derivative operators ``B.du``, ``B.dv``,
+``B.duu``, ``B.duv`` and ``B.dvv`` have the same interface. NumPy arrays
+and tensor expressions work directly. Supply ``device=device`` for GPU tensors.
+
+Material fitting
+~~~~~~~~~~~~~~~~
+
+Membrane moduli are in N/m, bending rigidity in N m, density in kg/m²
+and damping in seconds. ``grain_angle`` rotates the warp from the u tangent
+in radians. An isotropic ``ElasticMaterial`` uses plane stress and converts
+volume density to area density with the shell thickness.
+
+The world integrates Green strain and changes of curvature using 4 × 4
+Gauss quadrature per nonempty span. For a differentiable energy, pass
+a float32 control expression to ``model.fabric_energy(cloth, x)`` or use
+``model.fabric_strain(cloth, x)`` to build a custom energy from the
+quadrature areas, strains and curvatures. Run ``python inverse_fabric.py``
+with NumPy to recover warp stiffness from a strip tensile test.
+Differentiation applies to the energy. The stateful AVBD trajectory,
+contacts and pins are outside this graph. Functional ``step_state`` and
+``coupled_step`` do not support spline shells or weighted constraints.
+
 
 Soft solids
 -----------

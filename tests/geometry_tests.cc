@@ -70,6 +70,33 @@ static double signedVolume(const TriangleMesh& mesh) {
 int main() {
     using namespace boost::ut;
 
+    "spline_basis_at_knots_and_endpoints"_test = [] {
+        auto s = BSplineSurface::rectangle(2, 3, {2, 2}, {3, 2});
+        s.insertKnotU(.5f);
+        for (float u : {0.f, .25f, .5f, 1.f}) {
+            for (float v : {0.f, .5f, 1.f}) {
+                std::array<double, 6> sums{};
+                for (auto w : s.basis(u, v)) {
+                    expect(w.index < s.controlPoints().size());
+                    size_t i = 0;
+                    for (auto x : {w.value, w.du, w.dv, w.duu, w.duv, w.dvv}) sums[i++] += x;
+                }
+                expect(std::abs(sums[0] - 1) < 1e-6);
+                for (size_t i = 1; i < sums.size(); ++i) expect(std::abs(sums[i]) < 1e-5);
+                auto p = s.derivatives(u, v);
+                expect(std::abs(p.position[0] - 2*u) < 1e-6);
+                expect(std::abs(p.position[1] - 3*v) < 1e-6);
+                expect(std::abs(p.du[0] - 2) < 1e-6);
+                expect(std::abs(p.dv[1] - 3) < 1e-6);
+            }
+        }
+        auto knots = s.knotsU();
+        knots[s.shape()[0] - 1] = 1.f;
+        expect(throws<std::invalid_argument>([&] {
+            (void)BSplineSurface(s.controlPoints(), knots, s.knotsV(), s.degree());
+        }));
+    };
+
     "solid_mesh_edits"_test = [] {
         const auto a = PolygonMesh::cuboid();
         const auto b = shiftedCube({0.5f, 0, 0});
