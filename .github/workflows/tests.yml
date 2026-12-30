@@ -5,6 +5,8 @@ name: Linux source tests and documentation
 
 on:
   push:
+    branches: ['**']
+    tags-ignore: ['v*']
   pull_request:
   workflow_dispatch:
 
