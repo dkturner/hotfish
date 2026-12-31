@@ -158,6 +158,7 @@ class HorizonPlane;
 class CameraPosition;
 class CameraRay;
 class RayQuery;
+class FragmentOp;
 class ShaderBlock;
 class FragmentColor;
 class Skybox;
@@ -234,6 +235,8 @@ public:
     virtual void visit(CameraPosition* node) = 0;
     /// @brief Visit the camera ray generator
     virtual void visit(CameraRay* node) = 0;
+    /// Visit a fragment library operation or a light reduction.
+    virtual void visit(FragmentOp*) { throw std::logic_error("shader visitor does not support fragment operations"); }
     /// Visit a structured fragment subgraph.
     virtual void visit(ShaderBlock*) { throw std::logic_error("shader visitor does not support subgraphs"); }
     /// @brief Visit an inline closest-hit or visibility query.
@@ -397,6 +400,7 @@ public:
     /// @brief Set the name of this node
     /// @param newName The new name to set
     virtual void setName(std::string_view newName) { nodeName = newName; }
+    AbstractNodeContainer* owner() const { return graph; }
     /// @brief The node's input pins
     const std::vector<AbstractInput*>& inputs() const { return ins; }
     /// @brief The node's output pins
@@ -992,6 +996,7 @@ class PhysicallyBasedMaterial : public AbstractShaderNode {
           normal(other.normal),
           emission(other.emission),
           occlusion(other.occlusion),
+          lighting(other.lighting),
           facing(other.facing),
           color(other.color) {}
 
@@ -1012,6 +1017,8 @@ public:
     Input<RGB> emission = { "emission", RGB(0, 0, 0) };
     /// Ambient visibility applied to indirect diffuse lighting.
     Input<float> occlusion = {"occlusion", 1.f};
+    /// Expanded lighting graph. Unconnected for the default metallic-roughness model until compilation.
+    Input<Vec3f> lighting = {"lighting", Vec3f(0)};
     /// Keep the input normal, discard back faces, or reverse the back-face shading normal.
     enum class Facing { AsSupplied, FrontOnly, TwoSided };
     Facing facing = Facing::AsSupplied;
@@ -1939,7 +1946,7 @@ struct OutputRef {
     /// @brief Implicit construction from an output pin
     OutputRef(Output<Operand>* output) : output(output) {}
     /// @brief Implicit conversion to an output pin pointer
-    operator Output<Operand>*() { return output; }
+    operator Output<Operand>*() const { return output; }
     /// @brief Dereference as an output pin
     Output<Operand>* operator->() const {
         return const_cast<Output<Operand>*>(output);
@@ -2294,8 +2301,11 @@ public:
 
     /// @brief Create a constant Vec3 value
     inline OutputRef<Vec3f> k(Vec3f x) {
-        auto cv = add<TypedConstantValue<Vec3f>>(x);
-        return &cv->value;
+        auto* v = add<MakeVec3>();
+        v->x = x.x;
+        v->y = x.y;
+        v->z = x.z;
+        return &v->xyz;
     }
 
     /// @brief Multiply two values together

@@ -186,4 +186,7 @@ def compile_program(device: direct.Device, x: tensor.Expr) -> None:
     assert_type(scene.add_renderer().prepare(device), None)
     assert_type(tensor.compile(device, [x], [x + x]), tensor.Program)
     assert_type(tensor.StreamGraph(device), tensor.StreamGraph)
-    assert_type(pyscene.ShaderGraph().compile(), pyscene.ShaderProgram)
+    shader = pyscene.ShaderGraph()
+    assert_type(shader.compile(), pyscene.ShaderProgram)
+    assert_type(shader.sum_lights(lambda light: light.radiance), pyscene.ShaderValue)
+    assert_type(shader.pbr(modifiers=[shader.sheen(), shader.clearcoat()]), pyscene.ShaderValue)

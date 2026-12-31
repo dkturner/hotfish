@@ -776,6 +776,120 @@ the mesh's `tangent` stream by default. Supply matching vertex streams or
 provide graph values for those inputs explicitly. Set material parameters
 and bind textures before building the render graph.
 
+Fragment materials
+~~~~~~~~~~~~~~~~~~
+
+Metallic-roughness PBR is built from ordinary ShaderGraph expressions.
+Use ``modifiers`` to customise it. Each callable runs once during graph
+construction and receives a ``PbrBuilder``. Its inputs and outputs are
+shader values. Textures, procedural expressions and material parameters
+can drive the same modifier.
+
+.. code-block:: python
+
+   g = pyscene.ShaderGraph()
+   n = g.normalize(g.attribute("normal"))
+   uv = g.attribute("texcoord")
+   warp = g.uv_tangent(n, uv)
+
+   def edge(p):
+       p.add_emission((1 - p.nv)**4 * (.14, .23, .48))
+
+   g.fragment(g.pbr(g.texture("cloth", uv), normal=n, metallic=0, roughness=.58,
+                    modifiers=[g.anisotropy(.72, tangent=warp),
+                               g.sheen(color=(.9, .73, .54), weight=g.param("nap", .5)),
+                               edge]))
+   program = g.compile()
+   material = scene.add_technique(program).create_material()
+   material.bind_texture("cloth", "cloth.png")
+
+``anisotropy`` changes the base GGX distribution, visibility and environment
+reflection. The axis defaults to world X. Pass a mesh tangent or derive
+one along increasing U, as above. Rotation is in radians. Apply it once
+before adding layers. Each ``sheen`` or ``clearcoat`` wraps the previous
+response, so the last layer is outermost. Sheen uses Charlie with
+Ashikhmin visibility and approximate directional albedo. Environment
+lighting uses diffuse irradiance for sheen and a bent reflection direction
+for anisotropic specular.
+
+A modifier may replace ``p.diffuse`` or ``p.specular`` with a direct BRDF.
+The graph applies radiance, shadow visibility and the incident cosine once.
+``p.indirect_diffuse``, ``p.indirect_specular`` and ``p.emission`` hold RGB
+radiance evaluated outside the loop. ``p.replace_specular(direct, indirect)``
+sets both base specular terms. ``p.layer(reflection, attenuation, environment,
+environment_attenuation)`` multiplies the previous direct and indirect
+responses by the corresponding RGB attenuation and adds the new terms.
+``p.nv``, ``p.nh`` and ``p.vh`` are clamped dot products of the unit
+normal, view and half vectors. ``p.light.cosine`` is the incident cosine.
+Keep light-dependent expressions inside direct terms.
+
+``g.transmission(weight=1)`` replaces dielectric diffuse reflection with
+light from the refracted environment direction. Set ``ior`` on ``pbr``.
+``g.absorption(color, distance, path_length)`` multiplies transmitted light
+by the specified linear colour raised to ``path_length / distance``. Use
+the same units for both lengths. This single-interface approximation
+leaves alpha and depth coverage unchanged. It does not trace a second
+surface or capture the opaque scene. Without an environment, supply the
+incident light explicitly. For example, sample a completed earlier pass
+using a projected offset in world space.
+
+.. code-block:: python
+
+   n = g.normalize(g.attribute("normal"))
+   ray = g.refract(-g.view_direction(), n, 1 / 1.52)
+   uv = g.screen_uv(g.world_position() + .04 * ray)
+   background = g.texture("opaque", uv)
+   glass = g.pbr(normal=n, metallic=0, roughness=.08, ior=1.52,
+                 modifiers=[g.transmission(incident=background),
+                            g.absorption((.25, .92, .75), distance=.1, path_length=.04)])
+
+Bind a scene-linear image with matching camera matrices to ``opaque``.
+For a custom transmission model, ``p.transmit(weight, radiance)`` accepts
+the already weighted optical response before applying the diffuse
+replacement fraction. ``p.attenuate(filter)`` applies an RGB filter.
+
+Custom lighting
+^^^^^^^^^^^^^^^
+
+Use ``sum_lights`` on its own for a complete custom shader. Its callback
+builds an RGB expression per light. Positions and directions use world
+space. Light radiance includes colour, intensity, distance and cone
+attenuation. The sample exposes shadow visibility separately. The loop
+skips lights behind the normal and uses the default sun only when both
+scene lights and the HDR environment are absent.
+
+.. code-block:: python
+
+   g = pyscene.ShaderGraph()
+   n = g.normalize(g.attribute("normal"))
+   base = g.param("tint", (.93, .32, .086))
+
+   def illuminate(light):
+       return g.lambert(base) * light.radiance * light.visibility * light.cosine
+
+   color = g.sum_lights(illuminate, normal=n) + g.irradiance(n) * base
+   g.fragment(g.rgba(*g.split(color)))
+
+Only expressions depending on a light execute inside its loop. Sample
+textures with light-independent UVs. A light sample cannot escape its
+own sum or be combined with a sample from another loop.
+
+* Diffuse functions include ``lambert``, ``burley`` and ``oren_nayar``.
+* Microfacet functions include ``ggx``, ``smith_ggx``, ``anisotropic_ggx``,
+  ``anisotropic_smith``, ``gtr1``, ``charlie`` and ``ashikhmin``. GGX takes
+  positive squared roughness. Charlie takes perceptual roughness.
+* Optics include ``schlick``, ``dielectric``, ``conductor``, ``refract`` and
+  ``beer_lambert``. Use ``half_vector`` and ``tangent`` for direction inputs.
+* ``irradiance``, ``radiance``, ``brdf_lookup`` and ``environment_specular``
+  sample the scene environment or return zero without one.
+  ``ambient_visibility`` provides the screen-space diffuse visibility factor.
+
+Inspect the expanded graph with ``program.dot_graph()``. The default
+opaque PBR path remains eligible for deferred lighting. Customised
+materials use the forward pass in a deferred scene. Run
+``python samples/fragment_materials.py`` for six examples or add
+``--output gallery.ppm --validation`` to render without a window.
+
 Translucent surfaces
 ~~~~~~~~~~~~~~~~~~~~
 

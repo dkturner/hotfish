@@ -19,6 +19,7 @@ endif()
 set(hotfish_SOURCES
     util.cc 
     shaders.cc
+    fragment.cc
     ray.cc
     techniques.cc
     spline.cc

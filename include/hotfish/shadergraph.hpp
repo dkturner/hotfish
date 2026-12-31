@@ -25,5 +25,6 @@ namespace shader { }
 } // namespace hotfish
 
 #include <hotfish/shaders/graph.hpp>
+#include <hotfish/shaders/fragment.hpp>
 
 #endif // INC_HOTFISH_SHADERGRAPH_HPP

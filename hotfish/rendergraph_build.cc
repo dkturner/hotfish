@@ -5,6 +5,7 @@
 #include <deque>
 #include <limits>
 #include "rendergraph_build.hpp"
+#include "fragment.hpp"
 #include <hotfish/tensor.hpp>
 #include <hotfish/ray.hpp>
 #include "debug.hpp"
@@ -422,6 +423,7 @@ void main() {
         g->gbufferInputs = descriptors->create();
         std::string glsl(reinterpret_cast<const char*>(shaders_preamble_frag_data), shaders_preamble_frag_size);
         glsl.append(reinterpret_cast<const char*>(deferred_lighting_frag_data), deferred_lighting_frag_size);
+        glsl += shader::deferredLightingBody();
         auto pb = g->rg->addPipeline();
         pb->vertexShader(Shader(canvas_composite_vert_spv_data, canvas_composite_vert_spv_size));
         auto& device = dynamic_cast<IVulkanDevice&>(*g->rg->ownerDevice());

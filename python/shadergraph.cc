@@ -253,6 +253,58 @@ Argument<T> optionalBinding(const std::shared_ptr<GraphData>& graph, py::handle 
     return graph->graph.vertexAttr<T>(attribute.name).output;
 }
 
+// RGB and vec3 share a GLSL type but have distinct C++ pins.
+template <class T>
+OutputRef<T> expression(const std::shared_ptr<GraphData>& owner, py::handle x) {
+    if constexpr (std::is_same_v<T, Vec3f>) {
+        if (typeOf(x) == "vec4") {
+            if (!py::isinstance<Value>(x)) {
+                auto c = literal<RGBA>(x);
+                return owner->graph.k(Vec3f(c.r, c.g, c.b));
+            }
+            auto* source = std::get<AbstractOutput*>(read<RGBA>(owner, x));
+            if (auto* rgba = dynamic_cast<Output<RGBA>*>(source)) return Fragment(owner->graph).rgb(rgba);
+            auto parts = split(owner, x.cast<const Value&>());
+            return static_cast<Output<Vec3f>*>(compose<Vec3f>(owner, {parts[0].pin, parts[1].pin, parts[2].pin}).pin);
+        }
+    }
+    if (typeOf(x) != glType<T>().baseType)
+        throw py::type_error("fragment input expects " + std::string(glType<T>().baseType));
+    auto arg = read<T>(owner, x);
+    if (auto* pin = std::get_if<AbstractOutput*>(&arg)) {
+        if (auto* typed = dynamic_cast<Output<T>*>(*pin)) return typed;
+        if constexpr (std::is_same_v<T, Vec3f>) {
+            if (auto* rgb = dynamic_cast<Output<RGB>*>(*pin)) return Fragment(owner->graph).rgb(rgb);
+        }
+        throw py::type_error("incompatible shader input");
+    }
+    auto v = std::get<T>(arg);
+    if constexpr (std::is_same_v<T, Vec2f>)
+        return owner->graph.makeVec2(v.x, v.y);
+    else
+        return owner->graph.k(v);
+}
+
+struct PythonLight {
+    std::shared_ptr<GraphData> owner;
+    LightSample light;
+};
+
+struct PythonBuilder {
+    std::shared_ptr<GraphData> owner;
+    py::object graph;
+    PbrBuilder* active;
+    PbrBuilder& get() const {
+        if (!active) throw py::value_error("PbrBuilder is only valid inside its modifier");
+        return *active;
+    }
+};
+
+struct PythonModifier {
+    std::shared_ptr<GraphData> owner;
+    PbrModifier apply;
+};
+
 class PythonShaderGraph {
 public:
     std::shared_ptr<GraphData> data = std::make_shared<GraphData>();
@@ -329,7 +381,8 @@ public:
     }
 
     Value pbr(py::handle color, py::handle metallic, py::handle roughness, py::handle ior,
-              py::handle alpha, py::handle normal, py::handle emission, py::handle occlusion) {
+              py::handle alpha, py::handle normal, py::handle emission, py::handle occlusion,
+              const py::iterable& modifiers) {
         const auto bc = rgbArg(data, color);
         const auto e = rgbArg(data, emission);
         const auto ao = read<float>(data, occlusion);
@@ -347,7 +400,21 @@ public:
         assign(*data, node->normal, n);
         assign(*data, node->emission, e);
         assign(*data, node->occlusion, ao);
-        return {data, &node->color};
+        std::vector<PbrModifier> functions;
+        for (auto item : modifiers) {
+            if (!PyCallable_Check(item.ptr())) throw py::type_error("PBR modifiers must be callable");
+            functions.emplace_back([this, fn = py::reinterpret_borrow<py::object>(item)](PbrBuilder& p) {
+                auto handle = std::make_shared<PythonBuilder>(data, py::cast(this, py::return_value_policy::reference), &p);
+                try {
+                    fn(handle);
+                } catch (...) {
+                    handle->active = nullptr;
+                    throw;
+                }
+                handle->active = nullptr;
+            });
+        }
+        return {data, Fragment(data->graph).pbr(*node, functions).output};
     }
 
     py::tuple noise(py::handle vector, py::handle scale, py::handle detail, py::handle roughness,
@@ -517,6 +584,161 @@ public:
         return {std::move(definition), data->pipeline};
     }
 };
+
+template <class>
+using ShaderArgument = py::handle;
+
+void bindFragments(py::module_& module, py::class_<PythonShaderGraph>& graph) {
+    using namespace pybind11::literals;
+    auto light = py::class_<PythonLight>(module, "LightSample", "One attenuated scene light within a light sum.");
+    auto sample = [&](const char* name, auto member) {
+        light.def_property_readonly(
+            name, [member](const PythonLight& l) { return Value{l.owner, (l.light.*member).output}; });
+    };
+    sample("direction", &LightSample::direction);
+    sample("radiance", &LightSample::radiance);
+    sample("visibility", &LightSample::visibility);
+    sample("cosine", &LightSample::cosine);
+
+    auto builder = py::class_<PythonBuilder, std::shared_ptr<PythonBuilder>>(
+        module, "PbrBuilder", "Graph expressions available while applying a PBR modifier.");
+    auto input = [&](const char* name, auto member) {
+        builder.def_property_readonly(
+            name, [member](const PythonBuilder& p) { return Value{p.owner, (p.get().*member).output}; });
+    };
+    input("normal", &PbrBuilder::normal);
+    input("view", &PbrBuilder::view);
+    input("base_color", &PbrBuilder::baseColor);
+    input("roughness", &PbrBuilder::roughness);
+    input("metallic", &PbrBuilder::metallic);
+    input("ior", &PbrBuilder::ior);
+    input("microfacet_alpha", &PbrBuilder::microfacetAlpha);
+    input("half_vector", &PbrBuilder::halfVector);
+    input("f0", &PbrBuilder::f0);
+    input("nv", &PbrBuilder::nv);
+    input("nh", &PbrBuilder::nh);
+    input("vh", &PbrBuilder::vh);
+    auto term = [&](const char* name, auto member) {
+        builder.def_property(
+            name, [member](const PythonBuilder& p) { return Value{p.owner, (p.get().*member).output}; },
+            [member](PythonBuilder& p, py::handle value) { p.get().*member = expression<Vec3f>(p.owner, value); });
+    };
+    term("diffuse", &PbrBuilder::diffuse);
+    term("specular", &PbrBuilder::specular);
+    term("indirect_diffuse", &PbrBuilder::indirectDiffuse);
+    term("indirect_specular", &PbrBuilder::indirectSpecular);
+    term("emission", &PbrBuilder::emission);
+    builder
+        .def_property_readonly(
+            "graph", [](const PythonBuilder& p) -> PythonShaderGraph& { return p.graph.cast<PythonShaderGraph&>(); },
+            py::return_value_policy::reference)
+        .def_property_readonly("light", [](const PythonBuilder& p) { return PythonLight{p.owner, p.get().light}; })
+        .def(
+            "add_emission", [](PythonBuilder& p, py::handle c) { p.get().addEmission(expression<Vec3f>(p.owner, c)); },
+            "color"_a, "Add linear RGB emission once per fragment.")
+        .def("replace_specular", [](PythonBuilder& p, py::handle direct, py::handle env) {
+            p.get().replaceSpecular(expression<Vec3f>(p.owner, direct), expression<Vec3f>(p.owner, env));
+        }, "reflection"_a, "environment"_a, "Replace both base specular terms before applying reflection layers.")
+        .def("transmit", [](PythonBuilder& p, py::handle weight, py::handle radiance) {
+            p.get().transmit(expression<float>(p.owner, weight), expression<Vec3f>(p.owner, radiance));
+        }, "weight"_a, "radiance"_a, "Replace a fraction of diffuse reflection with transmitted radiance.")
+        .def("attenuate", [](PythonBuilder& p, py::handle filter) {
+            p.get().attenuate(expression<Vec3f>(p.owner, filter));
+        }, "filter"_a, "Filter transmitted light by a linear RGB factor.")
+        .def(
+            "layer",
+            [](PythonBuilder& p, py::handle r, py::handle a, py::handle e, py::handle t) {
+                p.get().layer(expression<Vec3f>(p.owner, r), expression<Vec3f>(p.owner, a),
+                              expression<Vec3f>(p.owner, e), expression<Vec3f>(p.owner, t));
+            },
+            "reflection"_a, "attenuation"_a, "environment"_a, "environment_attenuation"_a,
+            "Wrap the current direct BRDF and indirect radiance with an outer layer using four RGB expressions.");
+    py::class_<PythonModifier>(module, "PbrModifier", "Graph-local function accepted by ShaderGraph.pbr.")
+        .def(
+            "__call__",
+            [](const PythonModifier& m, PythonBuilder& p) {
+                if (m.owner != p.owner) throw py::value_error("modifier and material belong to different graphs");
+                m.apply(p.get());
+            },
+            "builder"_a);
+
+    auto bind = [&]<class Result, class... Args, class... Options>(
+                    const char* name, Result (Fragment::*method)(OutputRef<Args>...) const, Options... options) {
+        graph.def(
+            name,
+            [method](PythonShaderGraph& g, ShaderArgument<Args>... args) {
+                auto pins = std::tuple{expression<Args>(g.data, args)...};
+                auto result =
+                    std::apply([&](auto... pins) { return (Fragment(g.data->graph).*method)(pins...); }, pins);
+                if constexpr (std::is_same_v<Result, PbrModifier>)
+                    return PythonModifier{g.data, std::move(result)};
+                else
+                    return Value{g.data, result.output};
+            },
+            options...);
+    };
+    bind("view_direction", &Fragment::view, "Unit vector from the fragment towards the camera.");
+    bind("screen_uv", &Fragment::screenUV, "position"_a,
+         "Project a world point to texture coordinates for an earlier scene pass.");
+    bind("tangent", &Fragment::tangent, "normal"_a, "axis"_a, "rotation"_a = 0.f,
+         "Project a world-space axis onto the surface and rotate it in radians.");
+    bind("uv_tangent", &Fragment::uvTangent, "normal"_a, "uv"_a,
+         "Derive the world-space U tangent from UV derivatives.");
+    bind("half_vector", &Fragment::halfVector, "view"_a, "light"_a);
+    bind("lambert", &Fragment::lambert, "color"_a, "Lambert BRDF in linear RGB, excluding the incident cosine.");
+    bind("burley", &Fragment::burley, "color"_a, "roughness"_a, "nv"_a, "nl"_a, "vh"_a);
+    bind("oren_nayar", &Fragment::orenNayar, "color"_a, "sigma"_a, "nv"_a, "nl"_a, "lv"_a);
+    bind("ggx", &Fragment::ggx, "nh"_a, "alpha"_a, "GGX distribution for N dot H and squared roughness.");
+    bind("smith_ggx", &Fragment::smithGGX, "nv"_a, "nl"_a, "alpha"_a, "Correlated Smith visibility for GGX.");
+    bind("anisotropic_ggx", &Fragment::anisotropicGGX, "normal"_a, "tangent"_a, "half_vector"_a, "ax"_a, "ay"_a);
+    bind("anisotropic_smith", &Fragment::anisotropicSmith, "normal"_a, "tangent"_a, "view"_a, "light"_a, "ax"_a,
+         "ay"_a);
+    bind("charlie", &Fragment::charlie, "nh"_a, "roughness"_a);
+    bind("ashikhmin", &Fragment::ashikhmin, "nv"_a, "nl"_a);
+    bind("gtr1", &Fragment::gtr1, "nh"_a, "alpha"_a);
+    bind("schlick", &Fragment::schlick, "f0"_a, "cosine"_a);
+    bind("dielectric", &Fragment::dielectric, "cosine"_a, "ior_from"_a, "ior_to"_a);
+    bind("conductor", &Fragment::conductor, "cosine"_a, "eta"_a, "extinction"_a);
+    bind("irradiance", &Fragment::irradiance, "normal"_a, "Diffuse HDR environment response or zero without a map.");
+    bind("radiance", &Fragment::radiance, "direction"_a, "roughness"_a = 0.f,
+         "Prefiltered HDR radiance in world space.");
+    bind("brdf_lookup", &Fragment::brdfLookup, "nv"_a, "roughness"_a);
+    bind("environment_specular", &Fragment::environmentSpecular, "reflection"_a, "nv"_a, "roughness"_a, "f0"_a);
+    bind("ambient_visibility", &Fragment::ambientVisibility, "normal"_a);
+    bind("beer_lambert", &Fragment::beerLambert, "color"_a, "distance"_a, "path_length"_a);
+    bind("sheen", &Fragment::sheen, "color"_a = std::array{1.f, 1.f, 1.f}, "roughness"_a = .5f, "weight"_a = 1.f,
+         "Add a Charlie fabric layer with approximate directional albedo compensation.");
+    bind("anisotropy", &Fragment::anisotropy, "strength"_a, "rotation"_a = 0.f, "tangent"_a = std::array{1.f, 0.f, 0.f},
+         "Stretch GGX along a world-space axis. Rotation is in radians. Apply before layers.");
+    bind("clearcoat", &Fragment::clearcoat, "weight"_a = 1.f, "roughness"_a = .1f, "ior"_a = 1.5f,
+         "Add a dielectric GGX layer.");
+    bind("absorption", &Fragment::absorption, "color"_a, "distance"_a, "path_length"_a = 1.f,
+         "Attenuate transmitted light through a specified optical path using the Beer-Lambert law.");
+    graph.def(
+        "transmission",
+        [](PythonShaderGraph& g, py::handle weight, py::handle incident) {
+            std::optional<Fragment::V> source;
+            if (!incident.is_none()) source = expression<Vec3f>(g.data, incident);
+            return PythonModifier{g.data,
+                                  Fragment(g.data->graph).transmission(expression<float>(g.data, weight), source)};
+        },
+        "weight"_a = 1.f, "incident"_a = py::none(),
+        "Replace dielectric diffuse with refracted environment light or a supplied linear RGB radiance.");
+    graph.def(
+        "sum_lights",
+        [](PythonShaderGraph& g, const py::function& body, py::handle normal) {
+            auto n = normal.is_none() ? g.attribute("normal", {}, false)
+                                      : Value{g.data, expression<Vec3f>(g.data, normal).output};
+            auto unit = g.data->graph.intrinsic<Vec3f>(Intrinsic::normalize, static_cast<Output<Vec3f>*>(n.pin));
+            auto sum = Fragment(g.data->graph).sumLights(unit, [&](LightSample sample) {
+                return expression<Vec3f>(g.data, body(PythonLight{g.data, sample}));
+            });
+            return Value{g.data, sum.output};
+        },
+        "body"_a, "normal"_a = py::none(),
+        "Build a light reduction once. Return each light's RGB contribution including radiance, visibility and "
+        "cosine.");
+}
 
 Technique* addTechnique(Scene& scene, const Program& program, std::string name) {
     try {
@@ -704,8 +926,8 @@ void bindShaderGraph(py::module_& module, py::class_<Scene>& scene) {
              "Sample a named material texture using the given UVs or the texcoord attribute.")
         .def("pbr", &PythonShaderGraph::pbr, "base_color"_a = std::array<float, 3>{.5f, .5f, .5f},
              "metallic"_a = .05f, "roughness"_a = .5f, "ior"_a = 1.5f, "alpha"_a = 1.f, "normal"_a = py::none(),
-             "emission"_a = std::array<float, 3>{0, 0, 0}, "occlusion"_a = 1.f,
-             "Shade with metallic-roughness PBR. Occlusion scales indirect diffuse light only. Emission is additive.")
+             "emission"_a = std::array<float, 3>{0, 0, 0}, "occlusion"_a = 1.f, "modifiers"_a = py::tuple(),
+             "Build metallic-roughness PBR. Each modifier receives a PbrBuilder once, in order. Occlusion scales indirect diffuse light only. Emission is additive.")
         .def("noise", &PythonShaderGraph::noise, "vector"_a = py::none(), "scale"_a = 5.f, "detail"_a = 2.f,
              "roughness"_a = .5f, "lacunarity"_a = 2.f, "distortion"_a = 0.f, "normalize"_a = true,
              "Sample fractal Perlin noise as Blender's Noise Texture does in 3D fBM mode. Returns the noise "
@@ -807,7 +1029,10 @@ void bindShaderGraph(py::module_& module, py::class_<Scene>& scene) {
         }, "no_perspective"_a = false)
         .def("compile", &PythonShaderGraph::compile, "Compile the graph to a reusable shader program.");
 
+    bindFragments(module, graph);
     programClass
+        .def_property_readonly("deferred_pbr", [](const Program& p) { return p.definition.deferredPbr; },
+                               "Whether the default G-buffer can represent this material.")
         .def("glsl", [](const Program& p, ShaderType stage) { return p.stage(stage).glsl(); }, "stage"_a)
         .def("spirv", [](const Program& p, ShaderType stage) { return p.stage(stage).spirv(); }, "stage"_a)
         .def("shader", [](const Program& p, ShaderType stage) { return Shader(p.stage(stage)); }, "stage"_a)

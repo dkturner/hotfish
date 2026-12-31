@@ -185,8 +185,10 @@ public:
         for (auto& l : other.m_links) {
             auto sno = l.source->node();
             auto tno = l.target->node();
-            auto snc = copies[sno];
-            auto tnc = copies[tno];
+            if (!copies.contains(sno) || !copies.contains(tno))
+                throw std::invalid_argument("a shader link crosses graphs");
+            auto snc = copies.at(sno);
+            auto tnc = copies.at(tno);
             auto sid = findIndex(sno->outputs(), l.source);
             auto tid = findIndex(tno->inputs(), l.target);
             m_links.push_back({snc->outputs()[sid], tnc->inputs()[tid]});

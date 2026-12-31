@@ -149,7 +149,7 @@ def check_homepage():
 def package_splines(check):
     samples = ROOT / "samples"
     package_archive("hotfish-spline-cloth.zip", [samples / "spline_cloth.py", samples / "inverse_fabric.py"],
-                    "Use a Hotfish build with geom.BSplineSurface. Run python spline_cloth.py for a curtain.\n"
+                    "Use a Hotfish build with geom.BSplineSurface and ShaderGraph.sheen. Run python spline_cloth.py for a curtain.\n"
                     "Add --skirt for a two-panel skirt. Drag to orbit, press Space to pause or R to restart.\n"
                     "Add --check --frames 30 to test either demo without a window.\n"
                     "Run python inverse_fabric.py with NumPy to fit warp stiffness from a tensile test.\n",
@@ -170,6 +170,11 @@ def main():
                     check=check)
     samples = ROOT / "samples"
     package_splines(check)
+    package_archive("hotfish-fragment-materials.zip", [samples / "fragment_materials.py", samples / "hdr_environment.py"],
+                    "Run python fragment_materials.py with a build supporting ShaderGraph.sum_lights.\n"
+                    "The upper row shows sheen, anisotropy and clearcoat. The lower row shows custom rim light,\n"
+                    "tinted transmission and a standalone diffuse shader. Use --output gallery.ppm for a still.\n",
+                    check=check)
     package_archive("hotfish-visibility.zip", [samples / "visibility.py"],
                     "Use a Hotfish build with direct.InstanceCuller. Run python visibility.py --output columns.ppm\n"
                     "to save the partial view. Add --validation to check the count and original indices too.\n",

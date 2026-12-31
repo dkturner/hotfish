@@ -27,6 +27,10 @@ def signature(line):
     args = args.replace(": capsule", ": object")
     if result == "capsule:":
         result = "object:"
+    if args.strip().startswith("def pbr("):
+        args = args.replace("modifiers: typing.Iterable =", "modifiers: typing.Iterable[typing.Callable[[PbrBuilder], None]] =")
+    if args.strip().startswith("def sum_lights("):
+        args = args.replace("body: typing.Callable,", "body: typing.Callable[[LightSample], ShaderValue | typing.Sequence[float]],")
     # An arbitrary object can also be a DataStream, which returns a byte count.
     if args.strip() == "def set_data(self, offset: int, data: typing.Any)":
         result = "int | None:"

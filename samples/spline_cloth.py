@@ -72,9 +72,16 @@ def textile(scene, skirt):
                 color = (219, 149, 86)
             image.extend(int(v*(.84+.08*(x%2+y%2))) for v in color)
     texture = scene.add_texture(scene.add_resource(b"P6\n256 256\n255\n"+image))
-    fabric = scene.add_material("pbr").set_param("baseColorFactor", (1, 1, 1, 1))
-    fabric.set_param("roughnessFactor", .86).set_param("metallicFactor", 0.)
-    return fabric.bind_texture("baseColorTexture", texture)
+    g = pyscene.ShaderGraph()
+    uv = g.attribute("texcoord")
+    normal = g.normalize(g.attribute("normal"))
+    # Follow the U direction of the deformed panel without uploading a tangent stream.
+    warp = g.uv_tangent(normal, uv)
+    g.fragment(g.pbr(g.texture("fabric", uv), metallic=0., roughness=.58, normal=normal, modifiers=[
+        g.anisotropy(strength=.7, tangent=warp),
+        g.sheen(color=(.9, .73, .54), weight=.46, roughness=.54),
+    ]))
+    return scene.add_technique(g).create_material().bind_texture("fabric", texture)
 
 
 def make_scene(window, surfaces, skirt, target=None):

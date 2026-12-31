@@ -11,11 +11,13 @@
 #include <sstream>
 #include <source_location>
 #include <queue>
+#include <ranges>
 
 #define HOTFISH_SAUCE
 #include "common.hpp"
 #include "debug.hpp"
 #include <hotfish/shadergraph.hpp>
+#include "fragment.hpp"
 #include <hotfish/ray.hpp>
 #include <glslang/Public/ShaderLang.h>
 #include <glslang/SPIRV/GlslangToSpv.h>
@@ -554,28 +556,111 @@ public:
             << input(node->tangent) << ", " << input(node->strength) << ", " 
             << input(node->distance) << ");" << std::endl;
     }
+    void visit(FragmentOp* node) override {
+        auto* result = node->outputs().front();
+        if (node->kind == FragmentOp::Variable) {
+            str << declare(result) << " = " << node->function << ";\n";
+            return;
+        }
+        if (node->kind != FragmentOp::Function) throw ShaderCompileError("unscoped light operation");
+        str << declare(result) << " = " << node->function << "(";
+        bool first = true;
+        for (auto* arg : node->inputs()) {
+            if (!first) str << ", ";
+            str << input(*arg);
+            first = false;
+        }
+        str << ");\n";
+    }
+
+    // A G-buffer or shadow pass only needs the inputs of the material, not
+    // its expanded lighting branch. Preserve any nodes shared with coverage.
+    std::set<Node*> surfaceNodes() const {
+        std::set<Node*> live;
+        for (auto* n : std::views::reverse(nodes)) {
+            if (!dynamic_cast<FragmentOutput*>(n) && !live.contains(n)) continue;
+            live.insert(n);
+            auto* m = dynamic_cast<PhysicallyBasedMaterial*>(n);
+            for (auto* pin : n->inputs()) {
+                if (m && pin == &m->lighting) continue;
+                if (auto* src = pin->source()) live.insert(src->node());
+            }
+        }
+        return live;
+    }
+
+    // Propagate light dependencies in topological order. Emit a reduction's
+    // local DAG only once all captured fragment expressions are available.
+    void fragmentBody() {
+        std::unordered_map<Node*, FragmentOp*> scopes;
+        std::unordered_map<FragmentOp*, std::vector<Node*>> bodies;
+        const auto surfaces = surfaceNodes();
+        bool lightingOnly = false;
+        for (auto* node : nodes) {
+            const bool needsLighting = !surfaces.contains(node);
+            if (lightingOnly != needsLighting) {
+                lightingOnly = needsLighting;
+                str << (lightingOnly ? "#if !defined(HOTFISH_CASTER) && !defined(HOTFISH_GBUFFER)\n" : "#endif\n");
+            }
+            auto* op = dynamic_cast<FragmentOp*>(node);
+            FragmentOp* scope = nullptr;
+            for (auto* arg : node->inputs()) {
+                if (!arg->source()) continue;
+                auto it = scopes.find(arg->source()->node());
+                if (it == scopes.end()) continue;
+                if (scope && scope != it->second)
+                    throw ShaderCompileError("cannot combine samples from different light scopes");
+                scope = it->second;
+            }
+            if (op && op->kind == FragmentOp::Light) {
+                if (scope) throw ShaderCompileError("a light sample cannot depend on another light");
+                scopes[node] = op;
+            } else if (op && op->kind == FragmentOp::Sum) {
+                if (!scope) throw ShaderCompileError("light sum without a sample");
+                auto sum = symtab.at(op->outputs().front());
+                str << "vec3 " << sum << " = vec3(0.0);\n"
+                    << "for (int hfIndex = 0; hfIndex < hfLightCount(); ++hfIndex) {\n";
+                for (auto* out : scope->outputs()) str << out->glType() << " " << symtab.at(out) << ";\n";
+                str << "if (!hfSampleLight(hfIndex, xVertexPosition, " << input(*scope->inputs()[0]);
+                for (auto* out : scope->outputs()) str << ", " << symtab.at(out);
+                str << ")) continue;\n";
+                for (auto* local : bodies[scope]) local->receive(this);
+                str << sum << " += " << input(*op->inputs()[1]) << ";\n}\n";
+            } else if (scope) {
+                if (dynamic_cast<FragmentOutput*>(node) || dynamic_cast<PhysicallyBasedMaterial*>(node))
+                    throw ShaderCompileError("a light sample escaped its light sum");
+                if ((op && op->function == "hfUvTangent") || dynamic_cast<TextureSample*>(node) ||
+                    (dynamic_cast<IntrinsicNode*>(node) && static_cast<IntrinsicNode*>(node)->operation() == Intrinsic::fwidth))
+                    throw ShaderCompileError("implicit derivatives require light-independent inputs");
+                scopes[node] = scope;
+                bodies[scope].push_back(node);
+            } else {
+                node->receive(this);
+            }
+        }
+        if (lightingOnly) str << "#endif\n";
+    }
+
     void visit(PhysicallyBasedMaterial* node) override {
         if (!node->color.isConnected()) return;
         using Facing = PhysicallyBasedMaterial::Facing;
         const std::string back = "(gl_FrontFacing == (determinant(mat3(pc.model)) < 0.0))";
         if (node->facing == Facing::FrontOnly)
             str << "if " << back << " discard;\n";
-        str << declare(&node->color)
-            << " = pbr(xVertexPosition,"
+        str << "#ifdef HOTFISH_CASTER\n" << declare(&node->color)
+            << " = vec4(0, 0, 0, " << input(node->alpha) << ");\n"
+            << "#elif defined(HOTFISH_GBUFFER)\n" << declare(&node->color)
+            << " = hfGBuffer("
             << (node->facing == Facing::TwoSided ? "(" + back + " ? -1.0 : 1.0) * " : "");
         if (node->facing != Facing::AsSupplied && !node->normal.source())
             str << "geometricNormal(xVertexPosition, mat3(pc.model))";
         else
             str << input(node->normal);
-        str << "," << "V"
-            << "," << input(node->baseColor)
-            << "," << input(node->metallic) 
-            << "," << input(node->roughness)
-            << "," << input(node->IOR) 
-            << "," << input(node->alpha) 
-            << "," << input(node->emission)
-            << "," << input(node->occlusion)
-            << ");" << std::endl;
+        str << ", xVertexPosition, " << input(node->baseColor) << ", " << input(node->metallic)
+            << ", " << input(node->roughness) << ", " << input(node->IOR) << ", " << input(node->alpha)
+            << ", " << input(node->emission) << ", " << input(node->occlusion) << ");\n"
+            << "#else\n" << declare(&node->color) << " = vec4(max(" << input(node->lighting)
+            << ", 0.0), " << input(node->alpha) << ");\n#endif\n";
     }
     void visit(StageTransitionNode* node, const GLSLType& glType) override {
         bool isIncoming = false;
@@ -1134,19 +1219,21 @@ HOTFISH_PUBLIC std::string ShaderDef::dotGraph() const {
     return str.str();
 }
 
-static std::size_t dagHash(Node* node) {
+static std::size_t dagHash(Node* node, std::unordered_map<Node*, std::size_t>& hashes) {
+    if (auto it = hashes.find(node); it != hashes.end()) return it->second;
     std::hash<std::string> hf;
-    std::size_t h = hf(typeid(node).name());
+    std::size_t h = hf(typeid(*node).name());
+    if (auto* op = dynamic_cast<FragmentOp*>(node)) h = hashmix(h, hf(op->function));
     std::size_t c = 0;
     for (auto i : node->inputs()) {
         auto src = i->source();
         if (src == nullptr) continue;
         std::size_t u = hf(std::string(i->name()));
         std::size_t v = hf(std::string(src->name()));
-        std::size_t m = dagHash(src->node());
+        std::size_t m = dagHash(src->node(), hashes);
         c += hashmix(u, v, m);
     }
-    return hashmix(h, c);
+    return hashes[node] = hashmix(h, c);
 }
 
 HOTFISH_PUBLIC std::uint64_t ShaderDef::hash() const {
@@ -1154,9 +1241,10 @@ HOTFISH_PUBLIC std::uint64_t ShaderDef::hash() const {
     for (auto& l : impl->graph.links())
         nodes.erase(l.source->node());
     std::size_t h = 0;
+    std::unordered_map<Node*, std::size_t> hashes;
     // order doesn't matter for the terminal nodes
     for (auto n : nodes)
-        h += dagHash(n);
+        h += dagHash(n, hashes);
     return h;
 }
 
@@ -1183,7 +1271,7 @@ struct DefBuilder {
             this->vertexAttributes.insert_or_assign(a.name, a);
     }
 
-    void build() {
+    void build(bool deferred = false) {
         vertex = def.add(ShaderStageDef::vertexShader);
         fragment = def.add(ShaderStageDef::fragmentShader);
         vertex->outputs.emplace_back(glType<Vec3f>(), "xVertexPosition");
@@ -1198,6 +1286,9 @@ struct DefBuilder {
             loc += attributeLocations(t.type);
         }
         add_missing_outputs();
+        for (auto* n : graph->nodes())
+            if (auto* m = dynamic_cast<PhysicallyBasedMaterial*>(n); m && m->color.isConnected())
+                expandPbr(*graph, *m);
         upcast_inputs();
         split_shaders();
         // Name the interpolated values by their order, rather than by a process-wide counter, so that
@@ -1213,12 +1304,15 @@ struct DefBuilder {
         std::stringstream vertexMain;
         std::stringstream fragmentMain;
         vertexMain << "void main() {" << std::endl;
-        fragmentMain
+        if (deferred)
+            fragmentMain << "void hfShade(vec3 xVertexPosition, vec3 V, vec4 color, vec4 normal, "
+                            "vec4 emission, vec2 surface) {\n";
+        else fragmentMain
             << "void main() {" << std::endl
             << "const vec3 V = normalize(xCameraPosition - xVertexPosition);"
             << std::endl;
         // Compute derivatives before a material can discard individual fragments.
-        fragmentMain << R"(
+        if (!deferred) fragmentMain << R"(
 #ifdef HOTFISH_SENSOR_DEPTH
     sensorDepth = -(ubo.view * vec4(xVertexPosition, 1.0)).z;
 #endif
@@ -1241,7 +1335,7 @@ struct DefBuilder {
         vertex->impl->usesProcedural = vcg.usesProcedural;
         vertex->impl->usesHsv = vcg.usesHsv;
         CodeGen fcg(fragmentMain, fragment->impl->nodes, transitions, fragmentSymbols, "ubo");
-        for (auto n : fragment->impl->nodes) n->receive(&fcg);
+        fcg.fragmentBody();
         fragment->impl->extensions = std::vector<std::string>(fcg.requirements.begin(), fcg.requirements.end());
         fragment->impl->usesProcedural = fcg.usesProcedural;
         fragment->impl->usesHsv = fcg.usesHsv;
@@ -1310,8 +1404,9 @@ struct DefBuilder {
         }
         if (fragmentOutputs.size() == 1) {
             auto* color = dynamic_cast<FragmentColor*>(fragmentOutputs.front());
-            def.deferredPbr = color && !def.blended && color->color.source() &&
-                dynamic_cast<const PhysicallyBasedMaterial*>(color->color.source()->node()) &&
+            auto* m = color && color->color.source()
+                ? dynamic_cast<PhysicallyBasedMaterial*>(color->color.source()->node()) : nullptr;
+            def.deferredPbr = m && !def.blended && !m->lighting.source() &&
                 std::ranges::count_if(graph->nodes(), [](const auto* node) {
                     return dynamic_cast<const PhysicallyBasedMaterial*>(node) != nullptr;
                 }) == 1;
@@ -1336,7 +1431,7 @@ struct DefBuilder {
         vertex_closure(vn, vq);
         while (!fq.empty()) {
             auto n = fq.front(); fq.pop_front();
-            fn.emplace(n);
+            if (!fn.emplace(n).second) continue;
             for (auto i : n->inputs()) {
                 auto src = i->source();
                 if (src == nullptr || fn.contains(src->node())) continue;
@@ -1528,6 +1623,31 @@ struct DefBuilder {
         return sorted;
     }
 };
+
+// Bind the same metallic-roughness graph to decoded attachments. The
+// subpass supplies xVertexPosition and V instead of vertex interpolants.
+const std::string& deferredLightingBody() {
+    static const std::string code = [] {
+        ShaderGraph g;
+        auto* m = g.add<PhysicallyBasedMaterial>();
+        auto bind = [&]<class T>(Input<T>& pin, const char* expr) {
+            pin = g.add<FragmentOp>(expr, FragmentOp::Variable)->result<T>();
+        };
+        bind(m->baseColor, "color.rgb");
+        bind(m->normal, "normal.xyz");
+        bind(m->metallic, "surface.y - 1.0");
+        bind(m->roughness, "normal.w");
+        bind(m->IOR, "emission.w");
+        bind(m->alpha, "color.a");
+        bind(m->emission, "emission.rgb");
+        bind(m->occlusion, "surface.x");
+        g.frag(&m->color);
+        DefBuilder builder(g, {VertexParameter::position()});
+        builder.build(true);
+        return builder.fragment->impl->main;
+    }();
+    return code;
+}
 
 HOTFISH_PUBLIC ShaderDef ShaderGraph::compile(const VertexParameters& vertexParameters) const {
     auto builder = DefBuilder(*this, vertexParameters);

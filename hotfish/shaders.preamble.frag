@@ -95,18 +95,6 @@ vec3 environmentDirection(vec3 d) {
     return vec3(c*d.x+s*d.y, c*d.y-s*d.x, d.z);
 }
 
-vec3 imageLighting(vec3 N, vec3 V, vec3 base, float metal, float rough, float ior, float visibility) {
-    float nv = clamp(dot(N,V), 0.0, 1.0);
-    float f = (ior-1.0)/(ior+1.0);
-    vec3 f0 = mix(vec3(f*f), base, metal);
-    vec3 kd = (1.0-f0) * (1.0-metal);
-    vec3 diffuse = textureLod(irradiance, environmentDirection(N), 0.0).rgb * base * kd * visibility;
-    vec3 R = environmentDirection(reflect(-V,N));
-    vec3 spec = textureLod(prefiltered, R, rough*ubo.maxLod).rgb;
-    vec2 halfTexel = 0.5 / vec2(textureSize(brdfLookup, 0));
-    vec2 brdf = textureLod(brdfLookup, clamp(vec2(nv,rough), halfTexel, 1.0-halfTexel), 0.0).rg;
-    return ubo.intensity * (diffuse + spec * (f0*brdf.x+brdf.y));
-}
 #endif
 
 layout(std430, set = 0, binding = 1) readonly buffer LightBuffer {
@@ -466,126 +454,223 @@ Light makeDefaultLight()
     return L;
 }
 
-// Based on glTF reference implementation
 // HOTFISH_SHADOW_VISIBILITY
-vec3 pbrLightBRDF(
-    in Light Lgt,
-    vec3 P, vec3 N, vec3 V,
-    vec3 baseColor, float metalness, float roughness, float ior
-) {
-    if (Lgt.intensity <= 0.0) return vec3(0.0);
-    // Dielectric F0 from IOR; mix with baseColor for metals
-    float  f0_dielectric = pow((ior - 1.0) / (ior + 1.0), 2.0);
-    vec3   F0            = mix(vec3(f0_dielectric), baseColor, metalness);
 
-    // Clamp roughness and use alpha for GGX
-    float  r   = clamp(roughness, 0.04, 1.0);
-    float  a   = r * r;
+int hfLightCount() {
+#if defined(HOTFISH_CASTER) || defined(HOTFISH_GBUFFER)
+    return 0;
+#elif defined(HOTFISH_ENVIRONMENT)
+    return lights.length();
+#else
+    return max(1, lights.length());
+#endif
+}
 
+bool hfSampleLight(int index, vec3 P, vec3 N, out vec3 L, out vec3 radiance,
+                   out float visibility, out float NoL) {
+    Light Lgt;
+    if (lights.length() == 0) Lgt = makeDefaultLight();
+    else Lgt = lights[index];
+    if (Lgt.intensity <= 0.0) return false;
     // Light vector + attenuation
-    vec3  L;
+
     float Li = 1.0; // intensity & attenuation combined
-    float NoL;
+
 
     uint type = (Lgt.type_flags & 3u);
     if (type == LT_DIRECTIONAL) {
         L   = -Lgt.pv;
         NoL = max(dot(N, L), 0.0);
         Li  = Lgt.intensity;
-        if (NoL <= 0.0) return vec3(0.0);
+        if (NoL <= 0.0) return false;
     } else {
         vec3 toLight = (Lgt.pv - P); // pv is position for point/spot/area
         float d2     = dot(toLight, toLight);
-        if (d2 <= 1e-8) return vec3(0.0);
+        if (d2 <= 1e-8) return false;
         L            = toLight * inversesqrt(d2);
         NoL          = max(dot(N, L), 0.0);
-        if (NoL <= 0.0) return vec3(0.0);
+        if (NoL <= 0.0) return false;
         float att    = (type == LT_AREA) ? attenArea(d2, dot(-toLight, Lgt.dv), NoL, Lgt.invRange2, Lgt.radius2)
                                          : attenPoint(d2, Lgt.invRange2, Lgt.radius2);
-        if (att <= 0.0) return vec3(0.0);
+        if (att <= 0.0) return false;
         float cone   = (type == LT_SPOT) ? spotTerm(L, Lgt.dv, Lgt.cosOuter, Lgt.invAngleScale) : 1.0;
         Li           = Lgt.intensity * att * cone;
     }
 
-    vec3  H   = normalize(V + L);
-    float NoV = max(dot(N, V), 0.0);
-    float NoH = max(dot(N, H), 0.0);
-    float VoH = max(dot(V, H), 0.0);
-
-    // Specular GGX
-    float  D  = D_GGX(NoH, a);
-    float  Vis= V_SmithGGXCorrelated(NoV, NoL, a);
-    vec3   F  = F_Schlick(F0, VoH);
-
-    // Optional energy compensation (uncomment to use)
-//  vec3   Fcomp = F_energyComp(F0, r);
-//  vec3   Fr    = F * Fcomp;
-
-    vec3   Fr  = F; // plain Schlick
-
-    vec3   specular = (D * Vis) * Fr;
-
-    // Diffuse (metalness dims it; also dim by (1 - average Fresnel) to conserve energy)
-    float  oneMinusMetal = 1.0 - metalness;
-    vec3   kd            = (vec3(1.0) - Fr) * oneMinusMetal;
-    vec3   diffuse       = diffuseLambert(baseColor) * kd;
-
-    // Light contribution
-    #ifdef HOTFISH_SHADOW_BASE
-    Li *= shadowVisibility(Lgt, P, NoL);
+    radiance = Lgt.color * Li;
+#ifdef HOTFISH_SHADOW_BASE
+    visibility = shadowVisibility(Lgt, P, NoL);
+#else
+    visibility = 1.0;
 #endif
-    return (diffuse + specular) * (Lgt.color * (Li * NoL));
+    return true;
 }
 
-// ---------- Final PBR entry point ----------
-// P: vertex position, in world space
-// N: shading normal, normalized
-// V: view direction (from surface to camera), normalized
-// baseColor: linear RGB base color (gltf baseColor)
-// metalness: [0,1], roughness: [0,1]
-// ior: index of refraction (use ~1.5 for plastics; ~2+ for some dielectrics); metals ignore via metalness
-// alpha: final opacity
-// emission: light the surface emits, in linear RGB
-vec4 pbr(vec3 P, vec3 N, vec3 V, vec3 baseColor, float metalness, float roughness, float ior, float alpha,
-         vec3 emission, float occlusion)
-{
-#ifdef HOTFISH_CASTER
-    return vec4(0, 0, 0, alpha);
-#elif defined(HOTFISH_GBUFFER)
+float hfAmbientVisibility(vec3 P, vec3 N) {
+#ifdef HOTFISH_CAMERA_DEPTH
+#ifndef HOTFISH_ENVIRONMENT
+    if (lights.length() != 0) return 1.0;
+#endif
+    return screenVisibility(P, N);
+#else
+    return 1.0;
+#endif
+}
+
+vec3 hfFallback(vec3 N) {
+#if !defined(HOTFISH_ENVIRONMENT) && !defined(HOTFISH_CASTER) && !defined(HOTFISH_GBUFFER)
+    if (lights.length() == 0) return diffuseFallback(N.z);
+#endif
+    return vec3(0);
+}
+
+vec3 hfIrradiance(vec3 N) {
+#ifdef HOTFISH_ENVIRONMENT
+    return ubo.intensity * textureLod(irradiance, environmentDirection(N), 0.0).rgb;
+#else
+    return vec3(0);
+#endif
+}
+
+vec3 hfRadiance(vec3 d, float roughness) {
+#ifdef HOTFISH_ENVIRONMENT
+    if (dot(d,d) < 1e-20) return vec3(0);
+    return ubo.intensity * textureLod(prefiltered, environmentDirection(d), roughness*ubo.maxLod).rgb;
+#else
+    return vec3(0);
+#endif
+}
+
+vec2 hfBrdf(float nv, float roughness) {
+#ifdef HOTFISH_ENVIRONMENT
+    vec2 edge = 0.5 / vec2(textureSize(brdfLookup, 0));
+    return textureLod(brdfLookup, clamp(vec2(nv, roughness), edge, 1.0-edge), 0.0).rg;
+#else
+    return vec2(0);
+#endif
+}
+
+#ifdef HOTFISH_GBUFFER
+vec4 hfGBuffer(vec3 N, vec3 P, vec3 baseColor, float metalness, float roughness, float ior,
+               float alpha, vec3 emission, float occlusion) {
     gbufferNormal = vec4(normalize(N), roughness);
-    // Store two half floats in the existing 32-bit channel. The high half
-    // stays in [1,2], keeping a cleared position.w == 0 as the background.
+    // Pack the second half in [1,2] to reserve a cleared position.w for the background.
     uint surface = packHalf2x16(vec2(occlusion, 1.0 + metalness));
     gbufferPosition = vec4(P, uintBitsToFloat(surface));
     gbufferEmission = vec4(emission, ior);
     return vec4(baseColor, alpha);
-#else
-    // Safety normalize
-    N = normalize(N);
+}
+#endif
 
-    vec3 C = vec3(0.0);
-#ifdef HOTFISH_CAMERA_DEPTH
-#ifndef HOTFISH_ENVIRONMENT
-    if (lights.length() == 0)
-#endif
-        occlusion *= screenVisibility(P, N);
-#endif
-#ifdef HOTFISH_ENVIRONMENT
-    C += imageLighting(N, V, baseColor, metalness, roughness, ior, occlusion);
-#else
-    if (lights.length() == 0) {
-        Light L = makeDefaultLight();
-        C += pbrLightBRDF(L, P, N, V, baseColor, metalness, roughness, ior);
-        C += occlusion * diffuseFallback(N.z);
-    }
-#endif
-    for (int i = 0; i < lights.length(); ++i)
-        C += pbrLightBRDF(lights[i], P, N, V, baseColor, metalness, roughness, ior);
+vec2 hfScreenUV(vec3 position) {
+    vec4 clip = ubo.proj * ubo.view * vec4(position, 1.0);
+    return 0.5 + 0.5*clip.xy/clip.w;
+}
 
-    C += emission;
-    // Light brighter than 1 survives in a float target, for a view transform to map.
-    return vec4(max(C, 0.0), alpha);
-#endif
+vec3 hfFacingNormal(vec3 N, float determinantModel) {
+    return gl_FrontFacing == (determinantModel < 0.0) ? -N : N;
+}
+
+vec3 hfHalfVector(vec3 V, vec3 L) {
+    vec3 h = V + L;
+    return dot(h,h) < 1e-20 ? L : normalize(h);
+}
+
+vec3 hfTangent(vec3 n, vec3 axis, float angle) {
+    vec3 t = axis - n * dot(n, axis), b;
+    if (dot(t,t) < 1e-12) buildONB(n, t, b);
+    else t = normalize(t);
+    return cos(angle)*t + sin(angle)*cross(n,t);
+}
+
+vec3 hfUvTangent(vec3 P, vec3 N, vec2 uv) {
+    vec3 x = dFdx(P), y = dFdy(P);
+    vec2 u = dFdx(uv), v = dFdy(uv);
+    float det = u.x*v.y - u.y*v.x;
+    return hfTangent(N, abs(det) < 1e-20 ? vec3(0) : (x*v.y-y*u.y)/det, 0.0);
+}
+
+float hfF0(float ior) {
+    float f = (ior - 1.0) / (ior + 1.0);
+    return f*f;
+}
+float hfInverseIor(float ior) { return 1.0 / max(ior, 1e-5); }
+
+float hfDielectric(float cosine, float from, float to) {
+    float c = saturate(cosine);
+    float eta = from / max(to, 1e-6);
+    float s2 = eta*eta*(1.0-c*c);
+    if (s2 >= 1.0) return 1.0;
+    float t = sqrt(1.0-s2);
+    float rs = (eta*c-t) / max(eta*c+t, 1e-7);
+    float rp = (c-eta*t) / max(c+eta*t, 1e-7);
+    return 0.5*(rs*rs + rp*rp);
+}
+
+vec3 hfConductor(float cosine, vec3 eta, vec3 k) {
+    float c = saturate(cosine), s2 = 1.0-c*c;
+    vec3 t = eta*eta - k*k - s2;
+    vec3 ab = sqrt(t*t + 4.0*eta*eta*k*k);
+    vec3 ac = 2.0*c*sqrt(max(0.5*(ab+t),vec3(0)));
+    vec3 rs = (ab+c*c-ac) / max(ab+c*c+ac, vec3(1e-7));
+    vec3 q = ab*c*c + s2*s2;
+    vec3 rp = rs*(q-ac*s2) / max(q+ac*s2, vec3(1e-7));
+    return 0.5*(rs+rp);
+}
+
+vec3 hfBurley(vec3 base, float r, float nv, float nl, float vh) {
+    float f = 2.0*r*vh*vh - 0.5;
+    return diffuseLambert(base)*(1.0+f*pow(1.0-saturate(nv),5.0))*(1.0+f*pow(1.0-saturate(nl),5.0));
+}
+
+vec3 hfOrenNayar(vec3 base, float sigma, float nv, float nl, float lv) {
+    float s = sigma*sigma;
+    float a = 1.0-0.5*s/(s+0.33), b = 0.45*s/(s+0.09);
+    return diffuseLambert(base)*(a+b*max(lv-nv*nl,0.0)/max(max(nv,nl),1e-5));
+}
+
+float hfAnisotropicGGX(vec3 n, vec3 t, vec3 h, float ax, float ay) {
+    vec3 v = vec3(dot(t,h)/ax, dot(cross(n,t),h)/ay, dot(n,h));
+    float d = dot(v,v);
+    return 1.0/(M_PI*ax*ay*d*d);
+}
+float hfAnisotropicSmith(vec3 n, vec3 t, vec3 v, vec3 l, float ax, float ay) {
+    vec3 b = cross(n,t);
+    float nv = saturate(dot(n,v)), nl = saturate(dot(n,l));
+    float gv = nl*length(vec3(ax*dot(t,v), ay*dot(b,v), nv));
+    float gl = nv*length(vec3(ax*dot(t,l), ay*dot(b,l), nl));
+    return 0.5/(gv+gl+1e-5);
+}
+
+// Approximate anisotropic IBL by bending the reflection towards the wide axis.
+vec3 hfBentNormal(vec3 n, vec3 t, vec3 v, float strength, float roughness) {
+    vec3 b = cross(n,t);
+    vec3 projected = v - b*dot(v,b);
+    if (dot(projected,projected) < 1e-10) return n;
+    float bend = strength*(1.0-saturate(roughness));
+    return normalize(mix(n, normalize(projected), bend*bend));
+}
+
+float hfGtr1(float nh, float a) {
+    float a2 = max(a*a, 1e-6);
+    if (abs(a2-1.0) < 1e-5) return 1.0/M_PI;
+    return (a2-1.0)/(M_PI*log(a2)*(1.0+(a2-1.0)*nh*nh));
+}
+float hfCharlie(float nh, float r) {
+    float inverse = 1.0/max(r*r, 0.0016);
+    return (2.0+inverse)*pow(max(1.0-nh*nh,0.0),0.5*inverse)/(2.0*M_PI);
+}
+float hfAshikhmin(float nv, float nl) {
+    return 0.25/max(nl+nv-nl*nv, 1e-5);
+}
+// Approximate directional albedo for the Charlie/Ashikhmin pair.
+float hfSheenAlbedo(float nv, float r) {
+    float a = saturate(r);
+    return mix(0.08*a*a, 0.5, pow(1.0-saturate(nv), 1.5/max(a,0.04)));
+}
+vec3 hfBeerLambert(vec3 color, float distance, float pathLength) {
+    if (pathLength <= 0.0) return vec3(1);
+    return pow(clamp(color,vec3(0),vec3(1)), vec3(pathLength/max(distance,1e-6)));
 }
 
 vec3 geometricNormal(vec3 P, mat3 model) {

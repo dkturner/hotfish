@@ -6,6 +6,8 @@ layout(input_attachment_index = 1, set = 1, binding = 1) uniform subpassInput ma
 layout(input_attachment_index = 2, set = 1, binding = 2) uniform subpassInput materialPosition;
 layout(input_attachment_index = 3, set = 1, binding = 3) uniform subpassInput materialEmission;
 
+void hfShade(vec3 xVertexPosition, vec3 V, vec4 color, vec4 normal, vec4 emission, vec2 surface);
+
 void main() {
     vec4 position = subpassLoad(materialPosition);
     if (position.w == 0.0) discard;
@@ -14,6 +16,5 @@ void main() {
     vec4 emission = subpassLoad(materialEmission);
     vec3 V = normalize(ubo.viewInv[3].xyz - position.xyz);
     vec2 surface = unpackHalf2x16(floatBitsToUint(position.w));
-    outColor = pbr(position.xyz, normal.xyz, V, color.rgb, surface.y - 1.0, normal.w,
-                   emission.w, color.a, emission.rgb, surface.x);
+    hfShade(position.xyz, V, color, normal, emission, surface);
 }

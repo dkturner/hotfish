@@ -190,6 +190,42 @@ void visibility(Device& device) {
     check(indices[0] == 0 && indices[1] == 2, "sphere tangent to the left plane must survive");
 }
 
+void fragmentGraphs() {
+    using namespace shader;
+    ShaderGraph g;
+    Fragment f(g);
+    auto* m = g.add<PhysicallyBasedMaterial>();
+    auto axis = g.k(linalg::Vec3f(1, 0, 0));
+    auto tint = g.k(linalg::Vec3f(.7f, .3f, .2f));
+    int calls = 0;
+    auto custom = [&](PbrBuilder& p) {
+        ++calls;
+        p.diffuse = f.burley(p.baseColor, p.roughness, p.nv, p.light.cosine, p.vh);
+        p.addEmission(tint * f.splat(g.k(1.f) - p.nv));
+    };
+    g.frag(f.pbr(*m, {custom, f.anisotropy(g.k(.6f), g.k(0.f), axis),
+                      f.sheen(tint, g.k(.5f), g.k(.3f))}));
+    auto inputs = VertexParameters{VertexParameter::position(), VertexParameter::normal()};
+    auto first = g.compile(inputs);
+    auto copy = ShaderGraph(g).compile(inputs);
+    check(!first.deferredPbr && calls == 1 && first.hash() == copy.hash(), "modifier copies");
+    auto dot = first.dotGraph();
+    check(dot.find("hfBurley") != dot.npos && dot.find("hfCharlie") != dot.npos &&
+          dot.find("D_GGX") == dot.npos, "specialised fragment graph");
+    auto pipeline = PipelineConfiguration::builtIn();
+    for (auto& stage : copy.stages) check(!stage.bind(pipeline).spirv().empty(), "PBR shader compilation");
+
+    ShaderGraph customGraph;
+    Fragment lib(customGraph);
+    auto n = customGraph.k(linalg::Vec3f(0, 0, 1));
+    auto rgb = lib.sumLights(n, [&](LightSample l) {
+        return lib.lambert(n) * l.radiance * lib.splat(l.cosine * l.visibility);
+    });
+    customGraph.frag(lib.rgba(rgb, customGraph.k(1.f)));
+    auto program = customGraph.compile(VertexParameter::position());
+    for (auto& stage : program.stages) check(!stage.bind(pipeline).spirv().empty(), "custom shader compilation");
+}
+
 void kernel(Device& device) {
     using K = shader::ShaderKernel;
     auto k = K::compute({2, 1, 1});
@@ -207,6 +243,7 @@ void kernel(Device& device) {
 int main() {
     try {
         geometry();
+        fragmentGraphs();
         auto device = Device::create(true, true);
         elements(*device);
         reverse(*device);

@@ -225,8 +225,16 @@ validation results and hardware, and identify paths still awaiting tests.
   and nearest-sample depth, normals and integer IDs, including ties.
   Linux Vulkan validation passed on Mesa llvmpipe, GeForce RTX 4090 and
   Intel UHD 770. Windows and macOS verification remains open.
-- [ ] **Additional material models.** Evaluate sheen and anisotropy on
-  fabric, then clearcoat and transmission on reference materials.
+- [x] **Additional material models.** Forward and deferred lighting share
+  a metallic-roughness graph built from [fragment primitives](include/hotfish/shaders/fragment.hpp).
+  The [cloth sample](samples/spline_cloth.py) applies anisotropy and sheen
+  along deformed UVs. The [material gallery](samples/fragment_materials.py)
+  includes clearcoat, tinted transmission and custom lighting. Transmission
+  samples the environment or a supplied radiance expression. Automatic scene
+  capture and tracing through a second surface remain open.
+  [Graph and linear pixel checks](tests/fragment_graph.py) passed Linux
+  Vulkan validation on Mesa llvmpipe, GeForce RTX 4090 and Intel UHD 770.
+  Windows and macOS verification remains open.
 
 Prototype differentiable rasterisation separately after sensor outputs.
 Compare vertex and camera gradients to finite differences away from
