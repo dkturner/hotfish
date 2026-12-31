@@ -195,25 +195,26 @@ public:
     void attach(Device& resources, const Rig& rig,
                 std::span<const std::array<uint32_t, 3>> faces) {
         jointCount = static_cast<uint32_t>(rig.joints().size());
-        const auto fields = cloth_demo::CollisionFields::load("basic-male-collision.sdf", rig);
-        collision.emplace(resources, fields, vertexCount, maxSubsteps, faces);
+        auto fields = cloth_demo::loadFields("basic-male-collision.sdf", rig);
         const auto lo = startingPosition(0, 0);
         const auto hi = startingPosition(width, height);
-        clothBounds |= Vec3f(lo.x - 0.12f, lo.y - 0.12f, -0.02f);
-        clothBounds |= Vec3f(hi.x + 0.12f, hi.y + 0.12f, hi.z + 0.15f);
+        std::array<physics::Vec3, 2> bounds{{{lo.x - .12f, lo.y - .12f, -.02f},
+                                            {hi.x + .12f, hi.y + .12f, hi.z + .15f}}};
+        body.emplace(resources, std::move(fields), maxSubsteps, bounds);
+        collision.emplace(*body, physics::Triangles(faces.begin(), faces.end()), position.view(), velocity.view(),
+                          predicted.view(), .009f, .009f);
     }
 
     void record(DrawContext& frame, uint32_t substeps, std::span<const glm::mat4> poses) {
         if (!substeps)
             return;
-        collision->prepare(frame.frameSlot(), poses, jointCount, clothBounds);
+        body->prepare(frame.frameSlot(), cloth_demo::jointPoses(poses, jointCount));
         const std::array<tensor::Argument, 4> inputs{
             position.view(), velocity.view(), springProperties.view(), basis.view(),
         };
         for (uint32_t substep = 1; substep <= substeps; ++substep) {
             integrate.record(frame, inputs, std::array{predicted.view()});
-            collision->record(frame, substep, static_cast<float>(timeStep.count()), predicted.view().region(),
-                              position.view().region(), velocity.view().region());
+            collision->record(frame, substep, static_cast<float>(timeStep.count()));
         }
         shade.record(frame);
     }
@@ -229,8 +230,8 @@ private:
     tensor::Tensor springProperties, triangles, corners, basis;
     tensor::Program integrate;
     tensor::Sequence shade;
-    std::optional<cloth_demo::ClothCollision> collision;
-    BoundingBox clothBounds;
+    std::optional<physics::SDFCollection> body;
+    std::optional<physics::SurfaceProjection> collision;
     uint32_t jointCount = 0;
 };
 

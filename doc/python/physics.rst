@@ -190,10 +190,10 @@ the smaller warp modulus and the smaller weft modulus.
 .. code-block:: python
 
    woven = physics.FabricMaterial(
-       area_density=.32, warp_stiffness=600, weft_stiffness=850, shear_stiffness=105,
-       warp_compression_stiffness=300, weft_compression_stiffness=425,
-       warp_bending_stiffness=.00035, weft_bending_stiffness=.00060,
-       twist_stiffness=.00040, damping=.005, bending_damping=.003)
+       area_density=.32, warp_stiffness=600, weft_stiffness=850, shear_stiffness=2,
+       warp_compression_stiffness=.6, weft_compression_stiffness=.85,
+       warp_bending_stiffness=.000035, weft_bending_stiffness=.000060,
+       twist_stiffness=.000040, damping=.005, bending_damping=.003)
 
 Omitting a compression modulus uses the tensile modulus. Omitted warp,
 weft and twist rigidities each inherit ``bending_stiffness``. Bending energy
@@ -1591,9 +1591,11 @@ Contact between cloth and rods
 The poncho sample starts with the character's head through a cut neckline
 and a loose reef knot already threaded around the waist. An invisible grip
 holds the belt for 0.32 seconds while the cloth settles, then pulls the
-tips apart. At 1.10 seconds all grips release and the character starts
-walking. The rope has no pins. Use the headless run to measure the tip
-separation, mean belt height and cloth–rope contact count at each stage.
+tips apart. The grip fades over the last quarter of the pull. At 1.10
+seconds the rope is completely free and the character starts walking.
+The headless run reports tip separation, mean belt height, cloth–rope
+contacts and contacts between the two bights of the knot. Counting only
+contacts between opposite ends excludes close neighbours on one strand.
 
 .. code-block:: console
 
@@ -1604,33 +1606,43 @@ Pattern and material
 ~~~~~~~~~~~~~~~~~~~~
 
 The two flat quadratic patterns have flared hems and a neck cutout.
-The curved starting positions fit around the character and inside the
-loose belt. Only the flat patterns define the rest metric, bending and
-mass. Together they weigh 0.432 kg at 320 g/m².
+The curved starting positions fit around the character. The waist loop
+starts just below the armholes so that it clears the flaring panel edges.
+Only the flat patterns define the rest metric, bending and mass. Together
+they weigh 0.454 kg at 320 g/m².
 
 The illustrative woven fabric uses warp and weft stiffnesses of 600 and
 850 N/m. At 2% Green strain the corresponding second Piola resultants
-are 12 and 17 N/m. A shear of 0.1 gives 10.5 N/m. Unit-square strip
-tests check these loads against the integrated forces. The compression
-moduli are half the tensile moduli. The warp, weft and twist rigidities
-are 0.00035, 0.00060 and 0.00040 N m respectively. The membrane and
-bending damping times are 5 and 3 ms. These values
-describe a synthetic material. For a particular textile, fit the
-coefficients to measured strip, shear and bending tests.
+are 12 and 17 N/m. A shear of 0.1 gives 0.2 N/m. Unit-square strip
+tests check these loads against the integrated forces.
+
+The yarns resist stretching but can rotate in shear. Under compression
+the fabric can buckle into wrinkles smaller than the spline grid. To
+approximate this behaviour the sample uses a shear modulus of 2 N/m
+and compression moduli of 0.6 and 0.85 N/m. This lets the panels fold
+over the arms without supporting a stiff arch. The warp, weft and twist
+rigidities are 0.000035, 0.000060 and 0.000040 N m respectively. The
+membrane and bending damping times are 5 and 3 ms. These values describe
+a synthetic material. For a particular textile, fit the coefficients to
+measured strip, shear and bending tests.
 
 The panels share shoulder controls outside the neckline. The adjacent
 rows have matching knot spacing. Projecting each triple of controls
 onto ``a - 2*b + c = 0`` with inverse-mass weights matches the cross-seam
-derivatives. Each spring target is bound in the local frame of the neck
-or upper arm and transformed by the animated bone pose each substep.
-The spring stiffness scales with the supported edge length and tapers
-towards the sleeves. The hem hangs freely.
+derivatives. The starting surfaces slope down over the arms. Only the
+collar has spring targets, which follow the neck pose each substep.
+Spring stiffness scales with supported edge length and tapers to zero
+before the outer shoulder. Gravity and contact with the moving character
+then determine how the sleeves sit. Below the armholes the panels share
+the side controls but can crease along the seam. This keeps both
+thighs inside the flared hem without attaching the cloth to either leg.
 
 Coupled sweeps
 ~~~~~~~~~~~~~~
 
-Contact uses a 25 by 33 interval grid per panel with shared shoulder
-samples. The render grid has 45 by 72 intervals and uses analytic normals.
+Contact uses a 25 by 33 interval grid per panel. At each shared shoulder
+or side sample, both flat patterns contribute to the rest area. The render
+grid has 45 by 72 intervals and uses analytic normals.
 
 Combine the collision samples and rope vertices in one position tensor.
 Offset the rod indices by the number of distinct samples. The same index
@@ -1641,9 +1653,14 @@ handles cloth self-contact, strand self-contact and contact between them.
    offset = len(grid.points)
    segments = [(offset+a, offset+b) for a, b in rods.edges]
    surface = physics.Surface(device, grid.points + rope_points, grid.faces, segments=segments)
-   index = surface.index(current, radius=.0165, query_radius=.046)
-   graph.stage(index.contacts(previous, dt, physics.NormalBarrier(1800),
-                              physics.Coulomb(.98, .006)))
+   index = surface.index(current, radius=.018, query_radius=.046)
+   graph.stage(index.contacts(previous, dt, physics.NormalBarrier(2300),
+                              physics.Coulomb(1.2, .003)))
+
+The 18 mm contact distance matches the rope diameter. The waistband uses
+34 intervals so that each edge stays longer than a diameter at rest. This
+keeps nearby segments along the waist from resisting the cinch. The two
+loops can still press against one another and resist sliding by friction.
 
 The cloth rows of `index.blocks` contain forces and local stiffness blocks
 scaled by the squared time step. The transpose of the spline basis returns
@@ -1654,12 +1671,16 @@ the spring and inertia blocks at each shared control. The call to
 panels. Contact and spring terms remain local approximations. The rod
 solver consumes its rows in ``position_sweep``.
 
-Each 1/360 s substep starts with inertial transport. Gravity enters the
-force balance. Linear air resistance of 0.8 N s/m³ acts per unit area.
+Each 1/360 s substep starts with inertial transport of the cloth. Gravity
+enters the force balance. Linear air resistance of 3.5 N s/m³ acts per
+unit area. The first sweep starts touching rope segments at their previous
+positions so that friction can hold the knot. The initial estimate blends
+back to free flight as the separation increases. The inertial target still
+applies to every segment.
 Three sweeps re-evaluate the elastic blocks, contact and Coulomb friction,
 update the strand, and project against the moving character. The simultaneous
-control solve uses a relaxation factor of 0.35. The previous position and
-inertial target stay fixed until the last sweep.
+control solve uses a relaxation factor of 0.35 and the rope uses 0.8.
+The previous position and inertial target stay fixed until the last sweep.
 
 The sample uses isotropic motion bounds. Each control takes the tightest
 bound of all samples it influences. Since the spline weights are nonnegative
@@ -1727,58 +1748,59 @@ The last three cases used a 40 by 56 collision grid.
      - Clearance deficit (mm)
      - RMS (mm) and reference
    * - Default
-     - 806
-     - 1,756
-     - 60.2
-     - 615
-     - 3.24
-     - 141.0 vs contact
+     - 782
+     - 1,724
+     - 31.1
+     - 586
+     - 2.32
+     - 76.9 vs contact
    * - Repeat
-     - 806
-     - 1,756
-     - 60.6
-     - 589
-     - 3.24
+     - 782
+     - 1,724
+     - 30.9
+     - 583
+     - 2.32
      - 0.0 vs default
    * - Render
-     - 806
-     - 1,756
-     - 58.0
-     - 603
-     - 3.24
+     - 782
+     - 1,724
+     - 30.9
+     - 598
+     - 2.32
      - 0.0 vs default
    * - Contact
-     - 806
-     - 4,656
-     - 84.6
-     - 594
-     - 4.69
-     - 76.1 vs fine
+     - 782
+     - 4,604
+     - 40.8
+     - 588
+     - 0.69
+     - 31.7 vs fine
    * - Medium
-     - 2,928
-     - 4,656
-     - 85.5
-     - 626
-     - 1.36
-     - 58.1 vs fine
+     - 2,884
+     - 4,604
+     - 41.7
+     - 622
+     - 1.16
+     - 27.3 vs fine
    * - Fine
-     - 6,370
-     - 4,656
-     - 97.7
+     - 6,306
+     - 4,604
+     - 116.1
      - 652
-     - 4.30
+     - 3.95
      - Reference
 
 At frame 90 all cases had zero sampled body penetration, zero measured
-seam gap and a tangent mismatch below 0.001 degrees. Mass stayed at
-0.4315 kg. The default, repeat and render cases had identical final
-control positions. The collision grid still affects drape substantially.
-On the denser grid, refinement reduced the difference from the finest
-run from 76.1 to 58.1 mm RMS. These results do not establish convergence.
+gap between panels at the shoulder seam and a tangent mismatch below
+0.001 degrees. Mass stayed at
+0.4543 kg. The default, repeat and render cases had identical final
+control positions. On the denser collision grid, refining the controls
+reduced the difference from the finest run from 31.7 to 27.3 mm RMS.
+These results do not establish convergence.
 
-GPU load varied during testing. In a separate comparison alternating
-frames of the original and optimised Release builds on the same busy
-GPU, the median default frame fell from 88.3 to 60.4 ms. Both builds
+A separate test with the earlier open-sided pattern alternated frames
+of the original and optimised Release builds on the same busy GPU.
+The median default frame fell from 88.3 to 60.4 ms. Both builds
 used six substeps per frame, three sweeps per substep and four PCG
 iterations per sweep. Timing differences between independently run
 cases can reflect other work on the host.

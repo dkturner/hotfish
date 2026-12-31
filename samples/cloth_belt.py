@@ -26,11 +26,12 @@ CENTER = (.028, -.044)
 EYE, TARGET = (.62, -2.82, 1.34), (0, -.05, .99)
 SWEEPS = 3
 RADIUS = .009
+SHOULDER = .40
 HOLD, RELEASE = .32, 1.10
 
 
 def garment():
-    """Two quadratic panels sharing controls along the shoulders, with a free neckline."""
+    """Join the shoulders and lower sides, leaving the neck and armholes open."""
     points, panels, ids = [], [], []
     width, length = 16, 23
     flat = geom.BSplineSurface.rectangle(1, 1, spans=(width-1, length-1), degree=2)
@@ -40,23 +41,26 @@ def garment():
             row = length-j if back else j
             for i in range(width+1):
                 u = 2*i/width-1
+                # Slope the starting panels over the arms without changing the flat cut.
+                drop, depth = .095*u*u, .205-.035*u*u
                 if row < 18:
-                    z = .76 + .04*row
-                    wrap = min(1., (1.48-z)/.20)
-                    flare = max(0., (1.18-z)/.42)
-                    x = (1-wrap)*.30*u + wrap*(.224+.11*flare)*sin(1.28*u)
-                    depth = (1-wrap)*.205 + wrap*(.180+.14*flare)*cos(1.28*u)
+                    z = .83 + .036*row - drop*max(0., (row-12)/6)
+                    wrap = min(1., (18-row)/7)**2
+                    flare = max(0., 1-row/11)
+                    x = (1-wrap)*SHOULDER*u + wrap*(.215+.072*flare)*sin(pi/2*u)
+                    depth = (1-wrap)*depth + wrap*(.175+.103*flare)*cos(pi/2*u)
                 else:
                     # Shorten the arc towards each sleeve and stop short of the neck.
                     neck = max(0., 1-(u/.5)**2)
-                    angle = (row-18)/(length-18)*(pi/2-.66*neck)
-                    x = .30*u
-                    depth = (.205-.040*abs(u))*cos(angle)
+                    angle = (row-18)/(length-18)*(pi/2-.75*neck)
+                    x = SHOULDER*u
+                    depth *= cos(angle)
                     if row == length-1 and abs(u) >= .5:
                         angle = pi/2  # Horizontal cross-seam tangent.
-                    z = 1.48+(.263-.120*abs(u))*sin(angle)
-                if back and j == 0 and abs(u) >= .5:
-                    ids.append(ids[start-width-1+i])
+                    z = 1.48-drop+(.242-.16*u*u)*sin(angle)
+                side = i in (0, width) and row <= 11
+                if back and (side or (j == 0 and abs(u) >= .5)):
+                    ids.append(row*(width+1)+i)
                 else:
                     ids.append(len(points))
                     points.append((CENTER[0]+x, CENTER[1]+(depth if back else -depth), z))
@@ -73,22 +77,24 @@ def cutting_pattern(panel, back):
         row = h-1-j if back else j
         for i in range(w):
             u = 2*i/(w-1)-1
-            width = .30+.105*max(0., 1-row/10.5)
-            y = .043*min(row, 18)+.061*max(0, row-18)
+            width = .31+.136*max(0., 1-row/11)+(SHOULDER-.31)*min(1., max(0., (row-11)/7))
+            y = .038*min(row, 18)+.061*max(0, row-18)
             y -= .105*max(0., 1-4*u*u)*max(0., (row-18)/5)
-            y -= .043*18+.061*5  # The stitched edges meet at y=0.
+            y -= .038*18+.061*5
+            y += .055*u*u*min(1., (h-1-row)/5)  # Taper the sleeve edge.
             points.append((width*u, -y if back else y, 0.))
     return geom.BSplineSurface(points, panel.knots_u, panel.knots_v, panel.degree)
 
 
 def wool():
     # Illustrative woven cloth. At 2% Green strain the warp and weft
-    # resultants are 12 and 17 N/m. A 0.1 shear gives 10.5 N/m.
+    # resultants are 12 and 17 N/m. Low compression moduli approximate
+    # buckling into wrinkles finer than the spline grid can resolve.
     return physics.FabricMaterial(area_density=.32, warp_stiffness=600, weft_stiffness=850,
-                                  shear_stiffness=105, bending_stiffness=.00045, damping=.005,
-                                  bending_damping=.003, warp_bending_stiffness=.00035,
-                                  weft_bending_stiffness=.00060, twist_stiffness=.00040,
-                                  warp_compression_stiffness=300, weft_compression_stiffness=425)
+                                  shear_stiffness=2, bending_stiffness=.000045, damping=.005,
+                                  bending_damping=.003, warp_bending_stiffness=.000035,
+                                  weft_bending_stiffness=.000060, twist_stiffness=.000040,
+                                  warp_compression_stiffness=.6, weft_compression_stiffness=.85)
 
 
 class ContactGrid:
@@ -105,17 +111,19 @@ class ContactGrid:
                 for i in range(w+1):
                     uv = (i/w, j/h)
                     point = panel.evaluate(*uv)
-                    # The clamped shoulder edges coincide only outside the neck.
-                    front = h*(w+1)+i
-                    if side and j == 0 and dist(point, self.points[front]) < 1e-6:
+                    # Keep both flat pattern positions for the area calculation
+                    # even where the panels share a single collision vertex.
+                    front = (h-j)*(w+1)+i
+                    rest.append(pattern.evaluate(*uv))
+                    if side and dist(point, self.points[front]) < 1e-6:
                         grid.append(front)
                     else:
                         grid.append(len(self.points))
                         self.points.append(point)
-                        rest.append(pattern.evaluate(*uv))
                         samples.append(uv)
                     if i and j:
-                        a, b, c, d = grid[-w-3], grid[-w-2], grid[-1], grid[-2]
+                        c = len(grid)-1
+                        a, b, d = c-w-2, c-w-1, c-1
                         self.faces.extend(((a, b, c), (a, c, d)))
             self.bases.append(panel.basis(samples))
 
@@ -128,7 +136,8 @@ class ContactGrid:
             v = [x-y for x, y in zip(c, a)]
             share = sum((u[i]*v[j]-u[j]*v[i])**2 for i, j in ((1, 2), (2, 0), (0, 1)))**.5/6
             for i in face:
-                areas[i] += share
+                areas[grid[i]] += share
+        self.faces = [tuple(grid[i] for i in face) for face in self.faces]
         self.mapping = upload(device, (len(mapping),), mapping, "I")
         self.count = max(mapping)+1
         split = self.bases[0].count
@@ -202,39 +211,44 @@ def belt():
     # threads through the left loop twice with opposite directions.
     left = [(-.125, -.025, .03), (-.064, 0, .033), (.025, 0, .033),
             (.058, 0, .025), (.074, 0, 0), (.058, 0, -.025), (.025, 0, -.033),
-            (-.068, 0, -.033), (-.14, .016, -.065), (-.205, .026, -.21)]
+            (-.068, 0, -.033), (-.14, .016, -.065), (-.255, .026, -.375)]
     right = [(.125, -.025, .03), (.091, .034, .018), (.02, .034, .014),
              (.0, .0, .014), (-.015, -.030, .014), (-.034, -.032, .05),
              (-.043, 0, .067), (-.052, .032, .051), (-.055, .034, 0),
              (-.052, .032, -.051), (-.043, 0, -.067), (-.034, -.032, -.05),
              (-.015, -.030, -.014), (0, 0, -.014), (.02, .034, -.014),
-             (.088, .034, -.02), (.15, .045, -.10), (.175, .045, -.26)]
-    curve = list(reversed(left))
-    gap = .475
-    for i in range(1, 50):
-        a = gap + (2*pi-2*gap)*i/50
-        curve.append((-.273*sin(a), .233*cos(a)-.233, .03))
-    curve.extend(right)
-    points, tight, on_waist = [], [], []
-    for i, (a, b) in enumerate(zip(curve, curve[1:])):
-        steps = max(1, round(dist(a, b)/.030))
-        for k in range(steps):
-            x, d, z = (x+(y-x)*k/steps for x, y in zip(a, b))
-            points.append((x, d, z))
-            # The relaxed belt has a shorter waistband. Support it against
-            # gravity while the hands draw both ends through the bights.
-            waist = len(left)-1 <= i < len(left)+49
-            if waist:
-                tight.append((.61*x, .62*(d+.233)-.233, z))
-            else:
-                tight.append((.71*x, .8*d-.075, .82*z))
-            on_waist.append(waist)
-    points.append(curve[-1])
-    tight.append((.71*curve[-1][0], .8*curve[-1][1]-.075, .82*curve[-1][2]))
-    on_waist.append(False)
+             (.088, .034, -.02), (.15, .045, -.10), (.235, .045, -.40)]
 
+    def bight(points):
+        return [(.70*x, .8*d, .86*z) for x, d, z in points]
+
+    curve = list(reversed(bight(left)))
+    begin = len(curve)-1
+    intervals, gap = 34, .325
+    for i in range(1, intervals):
+        a = gap + (2*pi-2*gap)*i/intervals
+        curve.append((-.273*sin(a), .233*cos(a)-.233, .03))
+    end = len(curve)
+    curve.extend(bight(right))
+    points, tight, on_waist = [], [], []
+
+    def append(point, waist):
+        x, d, z = point
+        points.append(point)
+        tight.append((.51*x, .51*(d+.233)-.233, z) if waist else (.63*x, .82*d-.09, .81*z))
+        on_waist.append(waist)
+
+    for i, (a, b) in enumerate(zip(curve, curve[1:])):
+        waist = begin <= i < end
+        # A subdivided waist segment would shorten to less than a rope diameter.
+        steps = 1 if waist else max(1, round(dist(a, b)/.030))
+        for k in range(steps):
+            append(tuple(x+(y-x)*k/steps for x, y in zip(a, b)), waist)
+    append(curve[-1], False)
+
+    # Start below the armholes, clear of both flared panel edges.
     def world(coords):
-        return [(CENTER[0]+x, CENTER[1]-.233-depth, 1.238+z) for x, depth, z in coords]
+        return [(CENTER[0]+x, CENTER[1]-.233-depth, 1.19+z) for x, depth, z in coords]
 
     return world(points), world(tight), on_waist
 
@@ -251,10 +265,10 @@ class Outfit:
             cloth, mapping = [], []
             w = panels[0].shape[0]
             for side, panel in enumerate(panels):
-                start = len(mapping)
                 for i, point in enumerate(panel.control_points):
-                    if side and i < w and dist(point, cloth[start-w+i]) < 1e-6:
-                        mapping.append(start-w+i)
+                    front = (panel.shape[1]-1-i//w)*w+i%w
+                    if side and dist(point, cloth[front]) < 1e-6:
+                        mapping.append(front)
                     else:
                         mapping.append(len(cloth))
                         cloth.append(point)
@@ -277,9 +291,9 @@ class Outfit:
         self.current = current
         self.clock = upload(device, (1,), [0.])
         surface = physics.Surface(device, points, self.faces, segments=self.segments)
-        index = surface.index(current, radius=.0165, query_radius=.046)
+        index = surface.index(current, radius=2*RADIUS, query_radius=.046)
         self.index = index
-        self.rods = physics.Rods(device, tight, stretch=85., bend=.00015, density=.035)
+        self.rods = physics.Rods(device, tight, stretch=105., bend=.00009, density=.026)
         self.rods.set_pose(rope)
         panel_ids = grid.mapping
         self.control_x = upload(device, (k, 3), chain.from_iterable(cloth))
@@ -310,22 +324,25 @@ class Outfit:
                 groups[a] = groups[c] = b
             for idx in (b, mapping[start+i]):
                 x, y, z = cloth[idx]
-                u = abs(x-CENTER[0])/.30
-                joint = "Neck" if u < .62 else ("LeftArm" if x > CENTER[0] else "RightArm")
-                self.anchors.append((joint, linalg.Vec4f(x, y, z-.047, 1)))
-                weight = .55*max(.18*u, 1-abs(u-.5)/.5)
+                u = abs(x-CENTER[0])/SHOULDER
+                # Support the collar, leaving the outer shoulders free to drape.
+                weight = .58*max(0., 1-abs(u-.375)/.25)
+                if weight == 0:
+                    continue
+                self.anchors.append(("Neck", linalg.Vec4f(x, y, z-.047, 1)))
                 # Line spring (N/m²) integrated over this control's knot support.
-                length = .60*(panels[0].knots_u[i+3]-panels[0].knots_u[i])/3
+                length = 2*SHOULDER*(panels[0].knots_u[i+3]-panels[0].knots_u[i])/3
                 springs.append(DT**2*450*length*weight/(1-weight))
                 pin_ids.append(idx)
         count = len(self.seams)
         seam_ids = upload(device, (count*3,), chain.from_iterable(self.seams), "I")
         factors = upload(device, (count, 3, 1), factors)
         groups = upload(device, (k,), groups, "I")
-        pins = upload(device, (2*w,), pin_ids, "I")
-        stiffness = upload(device, (2*w, 1, 1), springs)
-        self.targets = tensor.Tensor(device, (2*w, 3))
-        src = tensor.input("anchors", [2*w, 3])
+        pin_count = len(pin_ids)
+        pins = upload(device, (pin_count,), pin_ids, "I")
+        stiffness = upload(device, (pin_count, 1, 1), springs)
+        self.targets = tensor.Tensor(device, (pin_count, 3))
+        src = tensor.input("anchors", [pin_count, 3])
         self.copy_targets = tensor.compile(device, [src], [src])
         self.uploads = {}
         target = tensor.Tensor(device, (k, 3))
@@ -334,11 +351,11 @@ class Outfit:
         rope_step = self.rods.position_sweep(rope_target, DT, blocks=rope_blocks)
         rotate = self.rods.orientation_sweep()
         basis = upload(device, (3, 3), [1, 0, 0, 0, 1, 0, 0, 0, 1])
-        controls = [(.025, .025, .08) if w else (0., 0., 0.) for w in waist]
+        controls = [(.035, .035, .08) if w else (0., 0., 0.) for w in waist]
         controls[0] = controls[-1] = (.35, .35, .35)
         grip = upload(device, (nr, 3), chain.from_iterable(controls))
         offsets = [tuple(y-x for x, y in zip(a, b)) for a, b in zip(rope, tight)]
-        offsets[0], offsets[-1] = (-.100, .055, .227), (.120, .066, .27)
+        offsets[0], offsets[-1] = (-.235, .055, .34), (.27, .055, .365)
         pull = upload(device, (nr, 3), chain.from_iterable(offsets))
 
         graph = tensor.StreamGraph(device)
@@ -346,10 +363,10 @@ class Outfit:
         old = graph.input(self.control_x)
         # Integrate linear air resistance (N s/m³) per unit area.
         gravity = 9.81*DT*graph.input(basis)[2]
-        drag = 1+DT*.8/material.area_density
+        drag = 1+DT*3.5/material.area_density
         graph.output(old + DT*(graph.input(control_v)-gravity)/drag, target)
         rows = graph.input(rope_ids)
-        goal = x[rows] + DT*(v[rows]-gravity)
+        goal = x[rows] + DT*(v[rows]-gravity)/(1+DT*2.)
         graph.output(old, accepted)
         graph.output(x, current)
         graph.output(goal, rope_target)
@@ -361,7 +378,7 @@ class Outfit:
             time = g.input(self.clock)
             u = tensor.maximum(0., tensor.minimum(1., (time-HOLD)/(RELEASE-HOLD)))
             support = tensor.maximum(0., 1.-3*u)
-            mask = (time < RELEASE)*tensor.maximum(support, g.input(grip))
+            mask = tensor.minimum(1., 4*(1-u))*tensor.maximum(support, g.input(grip))
             handle = g.input(rope_start) + (u*u*(3-2*u))*g.input(pull)
             return proposed + mask*(handle-proposed)
 
@@ -382,11 +399,16 @@ class Outfit:
         graph.stage(index.bounds())
         # Start with inertial transport. Gravity enters through the residual
         # so an equilibrium remains fixed even with a finite sweep budget.
-        move(graph, old + DT*graph.input(control_v)/drag, hold(graph, graph.input(rope_target)))
+        # Start touching strands at rest so the first sweep can find sticking
+        # friction. Blend back to free flight over the next few millimetres.
+        gap2 = graph.input(index.squared_distances)[rows] - (2*RADIUS)**2
+        flight = tensor.minimum(1., tensor.maximum(0., gap2/.00015))
+        prediction = x[rows] + flight[:, None]*(goal - x[rows])
+        move(graph, old + DT*graph.input(control_v)/drag, hold(graph, prediction))
         self.begin = graph.compile()
 
         step = tensor.StreamGraph(device)
-        step.stage(index.contacts(self.positions, DT, physics.NormalBarrier(1800), physics.Coulomb(.98, .006)))
+        step.stage(index.contacts(self.positions, DT, physics.NormalBarrier(2300), physics.Coulomb(1.2, .003)))
         p = step.input(accepted)
         # Assemble physical blocks on shared rows. The shell solve applies
         # stiffness across every overlapping basis function in both panels.
@@ -402,7 +424,8 @@ class Outfit:
         step.output(step.input(current)[rows], self.rods.positions)
         step.output(step.input(index.blocks)[rows], rope_blocks)
         step.stage(rope_step)
-        move(step, p + .35*delta, hold(step, step.input(self.rods.positions)))
+        strand = step.input(current)[rows]
+        move(step, p + .35*delta, hold(step, strand + .8*(step.input(self.rods.positions)-strand)))
         step.output(step.input(current)[step.input(rope_ids)], self.rods.positions)
         step.stage(rotate)
         step.output(step.input(self.positions), projected)
@@ -457,7 +480,7 @@ class Outfit:
         collection = physics.SDFCollection(device, fields, MAX_STEPS, region=((-1., -1., .2), (1., 1., 2.)))
         self.body = physics.SurfaceProjection(collection, self.faces, self.projected.view,
                                               self.velocity.view, self.current.view, segments=self.segments,
-                                              clearance=.016, friction=.65, floor=.01)
+                                              clearance=.016, friction=.55, floor=.01)
 
     def advance(self, frame, sample, tick, steps):
         slot = frame.frame_slot()
@@ -556,11 +579,19 @@ def headless(frames):
             raise ArithmeticError("contact diagnostic overflow")
         vertices = memoryview(ids.view.buffer.get_data()).cast("I")
         rows = (vertices[j:j+4] for j in range(0, 4*total, 4))
-        mixed = sum(min(row) < outfit.nc <= max(row) for row in rows)
+        # Count only contacts between opposite bights, excluding near neighbours.
+        first = outfit.nc + outfit.waist.index(True)
+        last = first + len(waist)
+        mixed = knot = 0
+        for row in rows:
+            lo, hi = min(row), max(row)
+            mixed += lo < outfit.nc <= hi
+            knot += outfit.nc <= lo < first and last <= hi
         seconds = (i+1)/60
         phase = "hold" if seconds < HOLD else "pull" if seconds < RELEASE else "free"
         print(f"{seconds:.2f} s · {phase} · end span {dist(rope[:3], rope[-3:]):.3f} m · "
-              f"waist height {sum(waist)/len(waist):.3f} m · {mixed} cloth–rope contacts", flush=True)
+              f"waist height {sum(waist)/len(waist):.3f} m · {mixed} cloth–rope contacts · "
+              f"{knot} knot contacts", flush=True)
 
 
 def main():

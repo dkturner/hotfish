@@ -104,10 +104,11 @@ if(TARGET cloth)
 endif()
 
 if(TARGET cloth_belt)
-    # Run past release and check that the unpinned rope still touches the poncho.
-    add_test(NAME cloth_belt_walk COMMAND cloth_belt --headless --frames 90)
+    # Walk after release. Both bights must remain in contact and the belt
+    # must still touch the poncho above the hips.
+    add_test(NAME cloth_belt_walk COMMAND cloth_belt --headless --frames 180)
     set_tests_properties(cloth_belt_walk PROPERTIES
         SKIP_RETURN_CODE 77
         TIMEOUT 180
-        FAIL_REGULAR_EXPRESSION "Validation Error|VUID|SYNC-HAZARD|free .* 0 cloth")
+        FAIL_REGULAR_EXPRESSION "Validation Error|VUID|SYNC-HAZARD|free .* 0 (cloth|knot)|free .*waist height 0[.]")
 endif()

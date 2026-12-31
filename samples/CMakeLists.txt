@@ -26,7 +26,7 @@ target_link_libraries(rigging PRIVATE hotfish glm::glm)
 add_executable(cloth cloth.cc cloth_collision.cc cloth_walk.cc)
 target_link_libraries(cloth PRIVATE hotfish glm::glm)
 
-add_executable(cloth_belt cloth_belt.cc cloth_solvers.cc cloth_collision.cc cloth_walk.cc)
+add_executable(cloth_belt cloth_belt.cc cloth_collision.cc cloth_walk.cc)
 target_link_libraries(cloth_belt PRIVATE hotfish glm::glm)
 
 add_executable(rigidbody rigidbody.cc)

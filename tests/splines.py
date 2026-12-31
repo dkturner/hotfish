@@ -16,7 +16,7 @@ from hotfish import direct, geom, physics, tensor
 samples = str(Path(__file__).resolve().parents[1] / "samples")
 with patch.object(sys, "path", [samples, *sys.path]):
     import cloth_belt as poncho
-    from benchmark_poncho import measure
+    from benchmark_poncho import distances, measure
 
 
 def read(view):
@@ -131,13 +131,13 @@ class Splines(unittest.TestCase):
                                    load*np.sqrt(1.04), places=3)
             self.assertTrue(np.all(hessian[:, [0, 3, 5]] >= 0))
         # Rotate the weft direction without changing its length. Only shear
-        # contributes, and the top-edge resultant is 105 * 0.1 N/m.
+        # contributes, and the top-edge resultant is 2 * 0.1 N/m.
         sheared = points.copy()
         sheared[:, 0] += .1*points[:, 1]
         sheared[:, 1] *= np.sqrt(.99)
         force, = evaluate([x], [block.force], [upload(sheared).view])
         load = -force[points[:, 1] == points[:, 1].max(), 0].sum()/dt**2
-        self.assertAlmostEqual(float(load), 10.5, places=3)
+        self.assertAlmostEqual(float(load), .2, places=3)
         with self.assertRaises(ValueError):
             model.fabric_blocks(body, x, x, 0)
         with self.assertRaises(ValueError):
@@ -565,14 +565,66 @@ class Splines(unittest.TestCase):
         self.assertLess(metrics["angle"], .01)
         self.assertLess(metrics["gap"], .001)
         self.assertLess(metrics["penetration"], 1.)
-        self.assertAlmostEqual(outfit.mass, .43154, places=4)
+        self.assertAlmostEqual(outfit.mass, .45430, places=4)
+        # Both side seams stay closed on the rendered surface below the waist.
+        front, back = low.reshape(2, 73, 46, 3)
+        np.testing.assert_allclose(front[:33, ::45], back[::-1][:33, ::45], atol=1e-6)
+
+    def test_poncho_drape(self):
+        outfit = poncho.Outfit(device)
+        renderer, walk, _, _ = poncho.scene_graph(device, outfit, device.allocate_image(64, 64))
+        sample = walk.fixed_step_sampler(poncho.DT)
+        # Settle under gravity for a quarter second, before the belt pulls.
+        for tick in range(0, 90, 6):
+            frame = device.draw_context()
+            outfit.advance(frame, sample, tick, 6)
+            frame.submit().wait()
+        host = tensor.Tensor(device, outfit.cloth.view.shape, host_visible=True)
+        graph = tensor.StreamGraph(device)
+        graph.stage(outfit.shade)
+        graph.output(graph.input(outfit.cloth), host)
+        graph.compile().run(device)
+        front, back = read(host.view).reshape(2, 73, 46, 3)
+        # A smooth seam alone can still bridge high above the upper arm.
+        # Check both sides of each shoulder against the stationary body.
+        for edge in (slice(0, 9), slice(-9, None)):
+            cap = np.concatenate([front[-10:, edge], back[:10, edge]]).reshape(-1, 3)
+            clearance = distances(cap, outfit.body.collection.fields, sample(0))
+            self.assertGreater(clearance.min(), 0.)
+            self.assertLess(np.median(clearance), .040)
+
+    def test_belt_rest_length(self):
+        rope, rest, waist = poncho.belt()
+        ring = np.asarray(rest)[waist]
+        initial = np.asarray(rope)[waist]
+        # Two segments separated by one edge should not repel one another
+        # simply because the waistband has reached its rest length.
+        lengths = np.linalg.norm(np.diff(ring, axis=0), axis=1)
+        self.assertGreater(lengths.min(), 2*poncho.RADIUS)
+        self.assertLess(lengths.sum(), np.linalg.norm(np.diff(initial, axis=0), axis=1).sum())
+        # A band threaded through the flaring sides can lock the cloth as
+        # the hands pull. Check the initial clearance along each segment.
+        _, panels, _ = poncho.garment()
+        edges = np.diff(initial, axis=0)
+        for panel in panels:
+            samples = np.asarray([panel.evaluate(i/32, j/64) for j in range(65) for i in range(33)])
+            offset = samples[:, None] - initial[:-1]
+            t = np.clip((offset*edges).sum(2)/(edges*edges).sum(1), 0., 1.)
+            self.assertGreater(np.linalg.norm(offset-t[:, :, None]*edges, axis=2).min(), 2*poncho.RADIUS)
 
     def test_poncho_contact(self):
         rest, panels, mapping = poncho.garment()
         grid = poncho.ContactGrid(device, panels, mapping)
-        # Six samples per shoulder are shared. The neck remains open.
+        # The hem surrounds both legs. Leave the armholes and neckline open.
+        w, h = panels[0].shape
+        front, back = np.asarray(mapping).reshape(2, h, w)
+        np.testing.assert_array_equal(front[:12, [0, -1]], back[::-1][:12, [0, -1]])
+        self.assertTrue((front[12:-1, [0, -1]] != back[::-1][12:-1, [0, -1]]).all())
+        self.assertNotEqual(front[-1, w//2], back[0, w//2])
+        self.assertGreater(np.ptp(np.asarray(rest)[front[-1], 0]), .7)
+        # Six samples per shoulder and sixteen per side are shared.
         n = len(grid.points)
-        self.assertEqual(n, 2*26*34-12)
+        self.assertEqual(n, 2*26*34-2*6-2*16)
         self.assertEqual(len(grid.faces), 4*25*33)
         self.assertEqual(set(np.ravel(grid.faces)), set(range(n)))
 
