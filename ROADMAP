@@ -75,9 +75,11 @@ assembly and reduction operations in [tensor](devnotes/tensor-architecture.md).
 - **Deformable contact.** Extend continuous tests to vertex–triangle
   and edge–edge pairs. Reuse surface queries for folds, sliding and
   contact between cloth, ropes and animated obstacles.
-- **Rendering and editing.** Preserve UV set selection and tangent
-  handedness across Blender and glTF imports. Test mirrored normal maps
-  on the garment. Make Canvas selection, deletion and cursor movement
+- **Rendering.** Blender and glTF imports preserve UV set selection and
+  tangent handedness. The [poncho pattern](tests/blender_materials.py)
+  and [glTF reference scenes](samples/gltf_materials.py) check mirrored
+  normal maps in forward and deferred lighting.
+- **Editing.** Make Canvas selection, deletion and cursor movement
   respect Unicode grapheme clusters.
 
 ### How to verify 1.5

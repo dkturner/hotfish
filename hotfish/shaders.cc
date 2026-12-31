@@ -537,12 +537,15 @@ public:
             << std::endl;
     }
     void visit(NormalMap* node) override {
-        if (node->uv.source()) {
+        using Convention = NormalMap::Convention;
+        if (node->uv.source() || node->signedTangent.source()) {
             str << declare(&node->mappedNormal) << " = tangentSpaceNormal(xVertexPosition, ";
             if (node->normal.source()) str << input(node->normal);
             else str << "geometricNormal(xVertexPosition, mat3(pc.model))";
             str << ", " << input(node->signedTangent) << ", mat3(pc.model), "
-                << input(node->uv) << ", " << input(node->rgb) << ", " << input(node->strength) << ");\n";
+                << input(node->uv) << ", " << input(node->rgb) << ", " << input(node->strength)
+                << (node->convention == Convention::Standard ? ", false" : ", true")
+                << (node->convention == Convention::BlenderDirectX ? ", true" : ", false") << ");\n";
             return;
         }
         str << declare(&node->mappedNormal) << " = normalMap("

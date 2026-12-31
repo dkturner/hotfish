@@ -175,6 +175,50 @@ int main() {
         expect(containsConstant(vectorVertex, 0.75f) || containsConstant(vectorVertex, 0.375f));
     };
 
+    "blender_mirrored_tangents"_test = [] {
+        Scene scene;
+        const auto fixture = std::filesystem::path(HOTFISH_BLENDER_5_TEST_ASSET).parent_path() / "tangents.blend";
+        auto* root = dynamic_cast<Parallel*>(scene.loadBlender(fixture.string(), MorphMode::retain));
+        if (!root) throw std::runtime_error("tangents.blend has no scene root");
+        auto* object = root->child<Apply>("Mirrored");
+        auto* mesh = object ? object->child<Mesh>("") : nullptr;
+        if (!mesh || !mesh->polygonGeometry()) throw std::runtime_error("Missing poncho pattern");
+        const auto& geometry = *mesh->polygonGeometry();
+        const auto* frames = geometry.corners.data<geom::Vec4f>("tangent");
+        const auto* uv = geometry.corners.data<geom::Vec2f>("texcoord");
+        if (!frames || !uv) throw std::runtime_error("Missing tangents or render UVs");
+        auto* material = materialOf(object);
+        auto* image = material ? material->texture("tex_1") : nullptr;
+        expect(image && !image->usesSRGB());
+
+        // Print is the render UV layer. Weave controls the tangent, including both sides
+        // of the shared seam where positions, normals and texture coordinates coincide.
+        bool positive = false, negative = false;
+        for (int i = 0; i < geometry.numCorners(); ++i) {
+            const auto p = geometry.positions()[geometry.c2v()[i]];
+            expect(std::abs(uv[i].y - (.5f + .5f * p.y)) < 1e-6f);
+            const auto t = frames[i];
+            expect(std::abs(t.x) == 1.f && t.y == 0 && t.z == 0 && t.w == t.x);
+            if (p.x == 0) {
+                positive |= t.w > 0;
+                negative |= t.w < 0;
+            } else {
+                expect(t.w * p.x < 0);
+            }
+        }
+        expect(positive && negative);
+
+        auto* folded = root->child<Apply>("Fold");
+        auto* scope = folded ? folded->child<Apply>("") : nullptr;
+        auto* shape = scope ? scope->child<Mesh>("") : nullptr;
+        if (!shape || shape->morphTargets().size() != 1) throw std::runtime_error("Missing Fold shape key");
+        // Both tangents point down the slope towards the centre when folded.
+        const auto& deltas = shape->morphTargets()[0].tangents;
+        expect(std::ranges::any_of(deltas, [](auto d) { return d.z < -.44f && d.x > .1f; }));
+        expect(std::ranges::any_of(deltas, [](auto d) { return d.z < -.44f && d.x < -.1f; }));
+        expect(std::ranges::none_of(deltas, [](auto d) { return d.z > .001f; }));
+    };
+
     "blender_5_mix_rgb_factor_socket"_test = [] {
         // Blender 5 names the MixRGB "Fac" socket "Factor"; its identifier is still "Fac".
         // Each object mixes white with a texture, so a lost factor leaves the surface white.

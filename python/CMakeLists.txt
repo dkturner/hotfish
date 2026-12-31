@@ -155,6 +155,8 @@ if(HOTFISH_BUILD_TESTS AND BUILD_TESTING)
     add_test(NAME render_profile_tests COMMAND ${CMAKE_COMMAND} -E env "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}"
         ${Python3_EXECUTABLE} -X faulthandler "${PROJECT_SOURCE_DIR}/samples/render_profile.py"
         --validation --frames 3 --size 128)
+    add_test(NAME blender_material_tests COMMAND ${CMAKE_COMMAND} -E env "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}"
+        ${Python3_EXECUTABLE} -X faulthandler "${PROJECT_SOURCE_DIR}/tests/blender_materials.py")
     add_test(NAME gltf_material_tests COMMAND ${CMAKE_COMMAND} -E env "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}"
         ${Python3_EXECUTABLE} -X faulthandler "${PROJECT_SOURCE_DIR}/samples/gltf_materials.py" --validation)
     add_test(NAME fragment_graph_tests COMMAND ${CMAKE_COMMAND} -E env "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}"
@@ -173,7 +175,7 @@ if(HOTFISH_BUILD_TESTS AND BUILD_TESTING)
         ${Python3_EXECUTABLE} -X faulthandler "${PROJECT_SOURCE_DIR}/tests/sensors.py")
     add_test(NAME sensor_sample_tests COMMAND ${CMAKE_COMMAND} -E env "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}"
         ${Python3_EXECUTABLE} -X faulthandler "${PROJECT_SOURCE_DIR}/samples/sensors.py" --validation --samples 4)
-    set_tests_properties(fragment_graph_tests image_operations_tests visibility_tests visibility_sample_tests sensor_tests sensor_sample_tests video_tests indirect_draw_tests render_profile_tests gltf_material_tests shadow_tests shadow_quality_tests hdr_environment_tests postprocessing_tests
+    set_tests_properties(fragment_graph_tests image_operations_tests visibility_tests visibility_sample_tests sensor_tests sensor_sample_tests video_tests indirect_draw_tests render_profile_tests blender_material_tests gltf_material_tests shadow_tests shadow_quality_tests hdr_environment_tests postprocessing_tests
         PROPERTIES SKIP_RETURN_CODE 77
         FAIL_REGULAR_EXPRESSION "Validation Error|VUID|SYNC-HAZARD")
     add_test(NAME sample_download_tests COMMAND ${CMAKE_COMMAND} -E env "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}"

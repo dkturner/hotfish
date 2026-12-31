@@ -914,7 +914,8 @@ class NormalMap : public AbstractShaderNode {
           tangent(other.tangent),
           signedTangent(other.signedTangent),
           uv(other.uv),
-          strength(other.strength) {}
+          strength(other.strength),
+          convention(other.convention) {}
 public:
     /// @brief RGB channel input
     Input<RGB> rgb = {"rgb", RGB(0.5f, 0.5f, 1.0f)};
@@ -928,6 +929,11 @@ public:
     Input<Vec2f> uv = {"uv", Vec2f{}};
     /// @brief Strength of the applied map
     Input<float> strength = {"strength", 1.0f};
+    /// Blender blends Z from 1 at low strengths and optionally inverts the green channel.
+    /// Standard uses XY scaling with UVs, or the original world-space tangent blend without UVs.
+    enum class Convention { Standard, BlenderOpenGL, BlenderDirectX };
+    /// Tangent-space decoding and strength convention.
+    Convention convention = Convention::Standard;
     /// @brief Output normal
     Output<Vec3f> mappedNormal = {"mappedNormal"};
     AbstractShaderNode* copy(AbstractNodeContainer* target) const override {

@@ -2442,6 +2442,8 @@ struct TechniqueCache {
         // The topology hash omits literal values and shader operation settings.
         std::vector<std::string> sources;
         for (const auto& stage : def.stages) sources.push_back(stage.bind(config).glsl());
+        // Attribute locations alone cannot distinguish materials sampling different named UVs.
+        for (const auto& param : vertexParams) sources.push_back(param.name);
         // Blended and solid coverage compile alike, but draw with different pipelines.
         sources.emplace_back(def.blended ? "blended" : "");
         if (auto it = existing.find(sources); it != existing.end()) return it->second;
@@ -2472,13 +2474,15 @@ struct MaterialReader {
     // The world matrix of an object that texture coordinates refer to.
     std::function<glm::mat4(const BlenderObject&)> objectWorld;
     bool vertexStage = false;
-    bool needTangents = false;
+    // The deformable tangent stream is selected per material. An empty name means render UVs.
+    std::optional<std::string> tangentMap;
     bool needTexCoord = false;
     bool needGenerated = false;
     // Named UV maps the material reads, as vertex attributes "uv:<name>".
     std::set<std::string> uvMaps;
     // Set when the surface reaches a shader that can let light through.
     bool translucent = false;
+    bool backfaceCull = false;
 
     MaterialReader(TechniqueCache& teqCache, TextureReader& texReader,
                    std::function<glm::mat4(const BlenderObject&)> objectWorld)
@@ -2586,6 +2590,14 @@ struct MaterialReader {
     }
 
     void readOutput(const Node& node, const BlenderObject& material) {
+        constexpr int cullBackFaces = 1 << 2; // MA_BL_CULL_BACKFACE
+        backfaceCull = material.hasAttr("blend_flag") && (int(material["blend_flag"]) & cullBackFaces);
+        // Vertex displacement cannot use fragment derivatives, so it gets first choice of frame.
+        const auto displacement = node.inputLinks.find("Displacement");
+        if (displacement != node.inputLinks.end() &&
+            displacement->second.node->idname == "ShaderNodeVectorDisplacement" &&
+            displacement->second.node->custom1 == tangentSpace)
+            tangentMap = "";
         auto* color = sg.add<f::FragmentColor>();
         addSource(node, "Surface", &color->color);
         readCoverage(*color, material);
@@ -2605,7 +2617,6 @@ struct MaterialReader {
                 }
             }
         }
-        const auto displacement = node.inputLinks.find("Displacement");
         if (displacement == node.inputLinks.end()) return;
         auto& upstream = *displacement->second.node;
         if (upstream.idname != "ShaderNodeDisplacement" &&
@@ -2634,6 +2645,8 @@ struct MaterialReader {
 
     void readPbr(const Node& node) {
         auto* pbr = sg.add<f::PhysicallyBasedMaterial>();
+        using Facing = f::PhysicallyBasedMaterial::Facing;
+        pbr->facing = backfaceCull ? Facing::FrontOnly : Facing::TwoSided;
         addTarget(node, "BSDF", &pbr->color);
         addSource(node, "Base Color", &pbr->baseColor);
         addSource(node, "Metallic", &pbr->metallic);
@@ -2947,9 +2960,9 @@ struct MaterialReader {
     }
 
     void readBump(const Node& node) {
-        needTangents = true;
         auto* bump = sg.add<f::BumpMap>();
-        bump->tangent = worldTangent();
+        // Bump uses screen-space height gradients and needs no UV tangent.
+        bump->tangent = f::InputBinding{};
         addTarget(node, "Normal", &bump->bumpedNormal);
         addSource(node, "Height", &bump->height);
         addSource(node, "Normal", &bump->normal, false);
@@ -2966,9 +2979,21 @@ struct MaterialReader {
     }
 
     void readNormalMap(const Node& node) {
-        needTangents = true;
         auto* normal = sg.add<f::NormalMap>();
-        normal->tangent = worldTangent();
+        normal->tangent = f::InputBinding{};
+        using Convention = f::NormalMap::Convention;
+        normal->convention = node.storage.hasAttr("convention") && int(node.storage["convention"]) == 1
+            ? Convention::BlenderDirectX : Convention::BlenderOpenGL;
+        const auto map = node.storage.hasAttr("uv_map") ? node.storage["uv_map"].str() : std::string();
+        if (!tangentMap) tangentMap = map;
+        if (*tangentMap == map) {
+            normal->signedTangent = f::binding("tangent");
+        } else {
+            // Additional frames follow the deformed surface via derivatives in Blender's UV space.
+            auto* uv = sg.add<f::Vec3Split>();
+            uv->xyz = blenderUV(map);
+            normal->uv = sg.makeVec2(&uv->x, &uv->y);
+        }
         addTarget(node, "Normal", &normal->mappedNormal);
         addSource(node, "Color", &normal->rgb);
         addSource(node, "Normal", &normal->normal, false);
@@ -3005,11 +3030,6 @@ struct MaterialReader {
         xyz->y = &tangent.y;
         xyz->z = &tangent.z;
         return &xyz->xyz;
-    }
-
-    f::OutputRef<g::Vec3f> worldTangent() {
-        return sg.transformCoordinate(tangentDirection(*readTangent()), f::VectorSpace::Object,
-                                      f::VectorSpace::World, f::VectorTransform::Vector);
     }
 
     void readDisplacement(const Node& node) {
@@ -3059,7 +3079,6 @@ struct MaterialReader {
         addSource(node, "Vector", &difference->in1);
         auto offset = f::OutputRef<g::Vec3f>(&difference->out) * f::OutputRef<g::Vec3f>(&scale->xyz);
         if (node.custom1 == tangentSpace) {
-            needTangents = true;
             auto* xyz = sg.add<f::Vec3Split>();
             xyz->xyz = offset;
             auto normal = sg.intrinsic<g::Vec3f>(f::Intrinsic::normalize, sg.vertexAttr<g::Vec3f>("normal", true));
@@ -3120,7 +3139,7 @@ struct MaterialReader {
         const NodeTree tree(nodeTree);
         if (tree.materialOutput) readOutput(*tree.materialOutput, material);
 
-        if (needTangents) vertexParams.emplace_back(h::glType<g::Vec4f>(), "tangent");
+        if (tangentMap) vertexParams.emplace_back(h::glType<g::Vec4f>(), "tangent");
         if (needTexCoord) vertexParams.emplace_back(f::VertexParameter::texCoord());
         if (needGenerated) vertexParams.emplace_back(h::glType<g::Vec3f>(), "generated");
         for (const auto& map : uvMaps) vertexParams.emplace_back(h::glType<g::Vec2f>(), "uv:" + map);
@@ -3140,40 +3159,91 @@ struct MaterialReader {
     }
 };
 
-static void addBlenderTangents(g::PolygonMesh& mesh, const std::vector<g::Vec3f>& normals) {
+// Build a single deformable tangent stream, selecting the Normal Map UV layer per polygon.
+// Image texture coordinates are independent of this choice. Both are stored with V flipped.
+static void addBlenderTangents(g::PolygonMesh& mesh, const std::vector<g::Vec3f>& normals,
+                               const std::vector<std::string>& tangentUVs) {
     using h::linalg::cross;
     using h::linalg::dot;
-    std::vector<g::Vec3f> tangents(normals.size());
-    std::vector<g::Vec3f> bitangents(normals.size());
-    if (mesh.corners.hasProperty("texcoord")) {
-        const auto uv = mesh.corners.property<g::Vec2f>("texcoord");
-        const auto vertices = mesh.c2v();
-        const auto positions = mesh.positions();
-        const auto [triangles, polygons] = mesh.triangulate();
-        for (const auto& face : triangles) {
-            const auto e1 = positions[vertices[face.i1]] - positions[vertices[face.i0]];
-            const auto e2 = positions[vertices[face.i2]] - positions[vertices[face.i0]];
-            const auto uv1 = uv[face.i1] - uv[face.i0];
-            const auto uv2 = uv[face.i2] - uv[face.i0];
-            const float determinant = uv1.x * uv2.y - uv1.y * uv2.x;
-            if (std::abs(determinant) < 1e-12f) continue;
-            const auto tangent = (e1 * uv2.y - e2 * uv1.y) / determinant;
-            // The imported V coordinate is flipped relative to Blender's tangent space.
-            const auto bitangent = (e2 * uv1.x - e1 * uv2.x) / -determinant;
-            for (const auto corner : {face.i0, face.i1, face.i2}) {
-                tangents[corner] += tangent;
-                bitangents[corner] += bitangent;
+    const auto* slots = mesh.polygons.data<int32_t>("material_index");
+    std::vector<const g::Vec2f*> maps;
+    for (const auto& name : tangentUVs)
+        maps.push_back(name.empty() ? nullptr : mesh.corners.data<g::Vec2f>(name));
+
+    struct Corner {
+        const g::Vec2f* uv = nullptr;
+        g::Vec3f tangent{};
+        float sign = 0;
+    };
+    std::vector<Corner> corners(normals.size());
+    const auto vertices = mesh.c2v();
+    const auto positions = mesh.positions();
+    const auto [triangles, polygons] = mesh.triangulate();
+    for (size_t i = 0; i < triangles.size(); ++i) {
+        const auto slot = slots ? size_t(slots[polygons[i]]) : 0;
+        const auto* uv = maps[slot < maps.size() ? slot : 0];
+        if (!uv) continue;
+        const auto [a, b, c] = triangles[i];
+        const auto e1 = positions[vertices[b]] - positions[vertices[a]];
+        const auto e2 = positions[vertices[c]] - positions[vertices[a]];
+        const auto uv1 = uv[b] - uv[a];
+        const auto uv2 = uv[c] - uv[a];
+        const float det = uv1.x * uv2.y - uv1.y * uv2.x;
+        if (std::abs(det) < 1e-12f) continue;
+        const auto tangent = (e1 * uv2.y - e2 * uv1.y) / det;
+        const auto bitangent = (e2 * uv1.x - e1 * uv2.x) / -det;
+        auto accumulate = [&](int k, g::Vec3f left, g::Vec3f right) {
+            const auto n = normals[k];
+            const auto t = tangent - n * dot(n, tangent);
+            const float length = t.norm();
+            if (!(length > 1e-10f)) return;
+            // Weight directions by corner angle so triangulating a quad does not bias its frame.
+            const float angle = std::atan2(cross(left, right).norm(), dot(left, right));
+            corners[k].uv = uv;
+            corners[k].sign = dot(cross(n, t), bitangent) < 0 ? -1.f : 1.f;
+            corners[k].tangent += t * (angle / length);
+        };
+        accumulate(a, e1, e2);
+        accumulate(b, e2 - e1, -e1);
+        accumulate(c, -e2, e1 - e2);
+    }
+
+    // Smooth across connected edges only within a UV island and a single orientation.
+    // A missing or collapsed UV frame has w = 0 and leaves the shading normal unchanged.
+    std::vector<g::Vec4f> frames(normals.size());
+    std::vector<bool> visited(normals.size());
+    std::vector<int> fan;
+    for (int i = 0; i < mesh.numCorners(); ++i) {
+        if (visited[i]) continue;
+        const auto* uv = corners[i].uv;
+        if (!uv) {
+            const auto axis = std::abs(normals[i].z) < .9f ? g::Vec3f(0, 0, 1) : g::Vec3f(0, 1, 0);
+            frames[i] = g::Vec4f(cross(axis, normals[i]).normalized(), 0);
+            continue;
+        }
+        auto sameUV = [uv](int a, int b) { return uv[a].x == uv[b].x && uv[a].y == uv[b].y; };
+        fan.assign(1, i);
+        visited[i] = true;
+        g::Vec3f sum{};
+        for (size_t j = 0; j < fan.size(); ++j) {
+            const int k = fan[j];
+            sum += corners[k].tangent;
+            for (int edge : {k, mesh.c_prev[k]}) {
+                const int opposite = mesh.c_opp[edge];
+                if (opposite < 0) continue;
+                const int other = edge == k ? mesh.c_next[opposite] : opposite;
+                if (visited[other] || corners[other].uv != uv || corners[other].sign != corners[i].sign ||
+                    dot(normals[other], normals[i]) < .999999f ||
+                    !sameUV(edge, mesh.c_next[opposite]) || !sameUV(mesh.c_next[edge], opposite)) continue;
+                fan.push_back(other);
+                visited[other] = true;
             }
         }
-    }
-    std::vector<g::Vec4f> frames(normals.size());
-    for (size_t i = 0; i < normals.size(); ++i) {
-        const auto& normal = normals[i];
-        const auto tangent = tangents[i] - normal * dot(tangents[i], normal);
-        const auto axis = std::abs(normal.z) < 0.9f ? g::Vec3f(0, 0, 1) : g::Vec3f(0, 1, 0);
-        const auto direction = (tangent.norm() > 1e-10f ? tangent : cross(axis, normal)).normalized();
-        const float sign = dot(cross(normal, direction), bitangents[i]) < 0 ? -1.0f : 1.0f;
-        frames[i] = g::Vec4f(direction, sign);
+        const float length = sum.norm();
+        if (length > 1e-10f) {
+            const g::Vec4f frame(sum / length, corners[i].sign);
+            for (int k : fan) frames[k] = frame;
+        }
     }
     mesh.corners.addProperty("tangent", frames);
 }
@@ -3263,6 +3333,7 @@ struct SceneReader {
     std::unordered_map<const void*, ImportedClip> animationClips;
     std::vector<ImportedSkin> animationSkins;
     std::unordered_map<const void*, s::Material*> materials;
+    std::unordered_map<s::Material*, std::string> tangentMaps;
     s::Apply* curObject;
     s::Material* curMat;
     std::vector<s::Material*> obMats;
@@ -3279,6 +3350,8 @@ struct SceneReader {
         MaterialReader rdr(teqCache, texReader, [this](const BlenderObject& object) { return worldTransform(object); });
         auto mat = rdr.readMaterial(data);
         if (mat) mat->name = data.obj("id")["name"].str().substr(2);
+        if (mat && rdr.tangentMap)
+            tangentMaps.emplace(mat, rdr.tangentMap->empty() ? "texcoord" : "uv:" + *rdr.tangentMap);
         materials.emplace(data.objPtr(), mat);
         return mat;
     }
@@ -3488,8 +3561,9 @@ struct SceneReader {
         auto matarr = data.array("mat");
         std::vector<s::Material*> mats;
         mats.resize(matarr.size());
-        bool needTangents = false;
+        std::vector<std::string> tangentUVs;
         bool needGenerated = false;
+        bool needTexCoord = false;
         std::set<std::string> uvMaps;
         for (int i = 0; i < matarr.size(); ++ i) {
             auto matdef = matarr.objectAt(i);
@@ -3499,8 +3573,12 @@ struct SceneReader {
                 mats[i] = readMaterial(matdef);
             if (mats[i] != nullptr)
                 for (auto& vi : mats[i]->technique()->vertexInputs) {
-                    if (vi.name == "tangent") needTangents = true;
-                    else if (vi.name == "generated") needGenerated = true;
+                    if (vi.name == "tangent") {
+                        if (tangentUVs.empty()) tangentUVs.resize(mats.size());
+                        tangentUVs[i] = tangentMaps.at(mats[i]);
+                        if (tangentUVs[i].starts_with("uv:")) uvMaps.insert(tangentUVs[i]);
+                    } else if (vi.name == "generated") needGenerated = true;
+                    else if (vi.name == "texcoord") needTexCoord = true;
                     else if (vi.name.starts_with("uv:")) uvMaps.insert(vi.name);
                 }
         }
@@ -3582,9 +3660,15 @@ struct SceneReader {
 
         if (uvName.empty()) {
             auto layers = data.obj("ldata").array("layers");
+            int renderIndex = 0;
             for (int i = 0; i < layers.size(); ++i) {
                 const auto layer = layers[i];
-                if (int(layer["type"]) == 49) { // CD_PROP_FLOAT2
+                if (int(layer["type"]) != 49) continue; // CD_PROP_FLOAT2
+                if (uvName.empty()) {
+                    uvName = layer["name"].str();
+                    if (layer.hasAttr("active_rnd")) renderIndex = layer["active_rnd"];
+                }
+                if (renderIndex-- == 0) {
                     uvName = layer["name"].str();
                     break;
                 }
@@ -3594,6 +3678,10 @@ struct SceneReader {
             if (uvName != "texcoord") meshData.corners.renameProperty(uvName, "texcoord");
             auto uv = meshData.corners.property<g::Vec2f>("texcoord");
             for (auto& coordinate : uv) coordinate.y = 1 - coordinate.y;
+        } else if (needTexCoord) {
+            // Blender supplies (0, 0) for an absent render UV. Store it with V flipped.
+            auto uv = meshData.corners.addProperty<g::Vec2f>("texcoord");
+            std::fill(uv.begin(), uv.end(), g::Vec2f(0, 1));
         }
         for (const auto& attribute : uvMaps) addNamedUV(meshData.corners, attribute, uvName);
         std::set<std::string> mutedKeys;
@@ -3608,7 +3696,8 @@ struct SceneReader {
             polymesh = std::make_unique<g::PolygonMesh>(subdivideSkinned(std::move(*polymesh), step));
         auto normals = polymesh->calculateCornerNormals();
         polymesh->corners.addProperty("normal", normals);
-        if (needTangents) addBlenderTangents(*polymesh, normals);
+        const bool needTangents = !tangentUVs.empty();
+        if (needTangents) addBlenderTangents(*polymesh, normals, tangentUVs);
         if (needGenerated) spreadToCorners(*polymesh, "generated");
         hf_dbg("blender", "loaded mesh {0}:{1} with {2} polygons", owner->name,
                data.obj("id")["name"].str().substr(2), polymesh->numPolygons());
@@ -3635,7 +3724,7 @@ struct SceneReader {
                 auto shapedNormals = shaped.calculateCornerNormals();
                 if (needTangents) {
                     shaped.corners.deleteProperty("tangent");
-                    addBlenderTangents(shaped, shapedNormals);
+                    addBlenderTangents(shaped, shapedNormals, tangentUVs);
                     const auto base = polymesh->corners.property<g::Vec4f>("tangent");
                     const auto target = shaped.corners.property<g::Vec4f>("tangent");
                     auto tangents = polymesh->corners.addProperty<g::Vec3f>(name + "t");

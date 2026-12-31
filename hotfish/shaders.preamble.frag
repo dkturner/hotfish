@@ -680,7 +680,8 @@ vec3 geometricNormal(vec3 P, mat3 model) {
 
 // An authored tangent carries the UV orientation in w. Otherwise use
 // derivatives of the UV set selected by this particular normal texture.
-vec3 tangentSpaceNormal(vec3 P, vec3 normal, vec4 tangent, mat3 model, vec2 uv, vec3 rgb, float scale) {
+vec3 tangentSpaceNormal(vec3 P, vec3 normal, vec4 tangent, mat3 model, vec2 uv, vec3 rgb,
+                        float scale, bool blender, bool invertGreen) {
     vec3 N = normalize(normal);
     vec3 T;
     float signB;
@@ -699,7 +700,11 @@ vec3 tangentSpaceNormal(vec3 P, vec3 normal, vec4 tangent, mat3 model, vec2 uv, 
     T -= dot(N, T) * N;
     if (dot(T, T) < 1e-20 || signB == 0.0) return N;
     T = normalize(T);
-    vec3 direction = (rgb * 2.0 - 1.0) * vec3(scale, scale, 1.0);
+    vec3 direction = rgb * 2.0 - 1.0;
+    direction.xy *= scale;
+    if (blender) direction.z = mix(1.0, direction.z, saturate(scale));
+    if (invertGreen) direction.y = -direction.y;
+    if (dot(direction, direction) < 1e-20) return N;
     return normalize(mat3(T, signB * cross(N, T), N) * direction);
 }
 

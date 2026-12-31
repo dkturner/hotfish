@@ -40,6 +40,24 @@ unlinked Base Color and Roughness inputs are available as
 (a float). Each material keeps its own values even when it shares a
 technique. Linked sockets still evaluate their shader graphs.
 
+For tangent-space normal maps, set the image to **Non-Color** in Blender.
+The Image Texture node chooses where to sample the image. The Normal Map
+node's UV Map field chooses the directions of the red and green channels
+on the surface. Set both to the UV layer used for baking. An empty name
+selects the mesh's render UV layer, which can differ from the active layer
+in the UV editor. Hotfish reads the OpenGL or DirectX convention and
+evaluates the Strength socket, including linked values.
+
+The importer stores the tangent direction in XYZ and the orientation of
+the UV island in W. Mirrored panels keep separate frames at their seam.
+Each material slot can select its own layer. If a single material needs
+several frames, tangent-space vector displacement takes priority for the
+mesh tangent stream, followed by the first normal map. Other normal maps
+use position and UV derivatives on the deformed surface. These estimates
+can differ from the frame used for baking. A missing or collapsed map
+leaves the surface normal unchanged. Principled materials shade both
+sides unless Backface Culling is enabled in Blender.
+
 `add_apply()` associates a transform or material with the node it draws.
 `Scene.add_transform()` accepts a `linalg.Mat4f` or four columns of four
 numbers. It copies the matrix. Omitting the matrix gives the identity.
