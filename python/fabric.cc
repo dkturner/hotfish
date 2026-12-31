@@ -138,9 +138,15 @@ void bindFabric(py::module_& module, py::class_<Model>& model, py::class_<World>
             "fabric_solve",
             [](const Model& m, tensor::Expr x, tensor::Expr old, float dt, const VertexBlock& ext,
                const std::vector<uint32_t>& ids,
-               uint32_t iterations) { return m.fabricSolve(x, old, dt, ext, ids, iterations); },
-            "Return the coupled Newton displacement given inertia and contact blocks.", "positions"_a, "previous"_a,
-            "dt"_a, "external"_a, py::kw_only(), "mapping"_a = std::vector<uint32_t>{}, "linear_iterations"_a = 4)
+               uint32_t iterations, float tolerance, std::optional<tensor::Expr> initial) {
+                return m.fabricSolve(x, old, dt, ext, ids, iterations, tolerance, initial);
+            },
+            "Return the coupled Newton displacement given inertia and contact blocks. "
+            "initial is a displacement estimate of shape (controls, 3). A positive relative_tolerance "
+            "stops PCG updates at that fraction of the initial preconditioned residual norm.",
+            "positions"_a, "previous"_a, "dt"_a, "external"_a, py::kw_only(),
+            "mapping"_a = std::vector<uint32_t>{}, "linear_iterations"_a = 4,
+            "relative_tolerance"_a = 0.f, "initial"_a = py::none())
         .def("fabric_point_count", &Model::fabricPointCount, "body"_a)
         .def("fabric_energy", &Model::fabricEnergy, "body"_a, "positions"_a)
         .def(

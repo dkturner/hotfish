@@ -63,10 +63,19 @@ Contact findContact(vec3 point, uint oldPoses, uint currentPoses, uint fieldCoun
     // Outlying vertices still test all fields when outside the CPU query bounds.
     bool culled = inQueryBounds(point);
     uint count = culled ? params.candidateCount : fieldCount;
+    bool spatial = count == 0xffffffffu;
+    uint mask = 0u;
+    if (spatial) {
+        vec3 uvw = (point - params.boundsMin.xyz) / (params.boundsMax.xyz - params.boundsMin.xyz);
+        uvec3 cell = uvec3(clamp(uvw * 16.0, 0.0, 15.0));
+        mask = candidates.ids[cell.x + 16u * cell.y + 256u * cell.z];
+        count = uint(bitCount(mask));
+    }
     float deepest = 1e-4;
     Contact contact = Contact(vec3(0), vec3(0), vec3(0));
     for (uint i = 0; i < count; ++i) {
-        uint id = culled ? candidates.ids[i] : i;
+        uint id = spatial ? uint(findLSB(mask)) : (culled ? candidates.ids[i] : i);
+        mask &= mask - 1u;
         mat4 pose = poses.values[currentPoses + id];
         // The sample's walk uses rigid bone transforms.
         mat3 rotation = mat3(pose);
@@ -110,9 +119,23 @@ vec3 surfacePoint(uint vertex) {
     return vec3(positions.values[first], positions.values[first + 1], positions.values[first + 2]);
 }
 
-void chooseSurfaceContact(vec3 samplePoint, float mobility, uint oldPoses, uint currentPoses,
-                          uint fieldCount, inout Contact best) {
-    Contact contact = findContact(samplePoint, oldPoses, currentPoses, fieldCount);
+// Shared midpoint and centroid contacts follow the vertex ping-pong buffer.
+void evaluateFeature(uint id, uint oldPoses, uint currentPoses, uint fieldCount) {
+    if (id >= links.values[params.vertices + 1u]) return;
+    uint base = links.values[params.vertices] + 3u * id;
+    vec3 a = surfacePoint(links.values[base]), b = surfacePoint(links.values[base + 1u]);
+    uint c = links.values[base + 2u];
+    vec3 point = c == 0xffffffffu ? mix(a, b, 0.5) : (a + b + surfacePoint(c)) / 3.0;
+    Contact hit = findContact(point, oldPoses, currentPoses, fieldCount);
+    uint first = 3u * params.vertices + 9u * id;
+    for (uint k = 0u; k < 3u; ++k) {
+        contactPositions.values[first + k] = hit.correction[k];
+        contactPositions.values[first + 3u + k] = hit.normal[k];
+        contactPositions.values[first + 6u + k] = hit.surfaceMotion[k];
+    }
+}
+
+void choose(Contact contact, float mobility, inout Contact best) {
     contact.correction *= mobility;
     if (dot(contact.correction, contact.correction) > dot(best.correction, best.correction))
         best = contact;
@@ -120,34 +143,38 @@ void chooseSurfaceContact(vec3 samplePoint, float mobility, uint oldPoses, uint 
 
 Contact findSurfaceContact(uint vertex, vec3 point, uint oldPoses, uint currentPoses, uint fieldCount) {
     Contact best = findContact(point, oldPoses, currentPoses, fieldCount);
-    for (uint i = links.values[vertex]; i < links.values[vertex + 1]; i += 2) {
-        uint a = links.values[i], b = links.values[i + 1];
-        vec3 pa = surfacePoint(a);
-        if (a == b) {
-            chooseSurfaceContact(mix(point, pa, 0.5), 1.0, oldPoses, currentPoses, fieldCount, best);
-            if (distance(point, pa) > 0.044) {
-                // Distribute each quarter-point correction by its barycentric
-                // weights, with equal inverse mass at both endpoints.
-                chooseSurfaceContact(mix(point, pa, 0.25), 1.2, oldPoses, currentPoses, fieldCount, best);
-                chooseSurfaceContact(mix(point, pa, 0.75), 0.4, oldPoses, currentPoses, fieldCount, best);
-            }
-        } else {
-            vec3 pb = surfacePoint(b);
-            chooseSurfaceContact((point + pa + pb) / 3.0, 1.0,
-                                 oldPoses, currentPoses, fieldCount, best);
+    for (uint i = links.values[vertex]; i < links.values[vertex + 1u]; i += 2u) {
+        uint first = 3u * params.vertices + 9u * links.values[i];
+        Contact hit;
+        for (uint k = 0u; k < 3u; ++k) {
+            hit.correction[k] = contactPositions.values[first + k];
+            hit.normal[k] = contactPositions.values[first + 3u + k];
+            hit.surfaceMotion[k] = contactPositions.values[first + 6u + k];
+        }
+        choose(hit, 1.0, best);
+        uint neighbor = links.values[i + 1u];
+        if (neighbor == 0xffffffffu) continue;
+        vec3 pa = surfacePoint(neighbor);
+        if (distance(point, pa) > 0.044) {
+            // Quarter points use different barycentric weights at each end.
+            choose(findContact(mix(point, pa, 0.25), oldPoses, currentPoses, fieldCount), 1.2, best);
+            choose(findContact(mix(point, pa, 0.75), oldPoses, currentPoses, fieldCount), 0.4, best);
         }
     }
     return best;
 }
 
 void main() {
-    uint vertex = gl_GlobalInvocationID.x;
-    if (vertex >= params.vertices)
-        return;
-    uint first = vertex * 3u;
+    uint vertex = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 64u;
     uint fieldCount = uint(grids.values.length());
     uint currentPoses = params.step * fieldCount;
     uint oldPoses = currentPoses - fieldCount;
+    if (params.surfacePass >= 4u) {
+        evaluateFeature(vertex, oldPoses, currentPoses, fieldCount);
+        return;
+    }
+    if (vertex >= params.vertices) return;
+    uint first = vertex * 3u;
     vec3 point, velocity;
     if (params.surfacePass == 0) {
         vec3 old = surfacePoint(vertex);

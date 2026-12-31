@@ -59,7 +59,7 @@ struct FabricModel {
 VertexBlock fabricBlocks(const Panel&, tensor::Expr, tensor::Expr, float);
 tensor::Expr fabricTangentProduct(const Panel&, tensor::Expr, tensor::Expr, tensor::Expr, float);
 tensor::Expr fabricSolve(const FabricModel&, tensor::Expr, tensor::Expr, float, const VertexBlock&,
-                         std::span<const uint32_t>, uint32_t);
+                         std::span<const uint32_t>, uint32_t, float, std::optional<tensor::Expr>);
 StateExpressions::Deformable fabricStep(const FabricModel&, const SoftTopology&, Vec3 gravity,
                                         const StateExpressions::Deformable&, float dt, uint32_t iterations,
                                         const FabricInputs&);

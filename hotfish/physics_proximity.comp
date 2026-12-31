@@ -15,7 +15,8 @@ layout(std430, binding = 5) buffer Reference { float values[]; } reference;
 layout(std430, binding = 6) readonly buffer Updates { float values[]; } updates;
 layout(std430, binding = 7) readonly buffer PreviousPositions { float values[]; } previousPositions;
 
-// Header (state, overflow), build positions, then one count and capacity IDs per query.
+// State, overflow, dirty-cell filter, xyz anchors, per-vertex change flags,
+// then one count and capacity IDs per query. See SurfaceIndex::SurfaceIndex.
 layout(std430, binding = 8) buffer Candidates { uint words[]; } cache;
 layout(push_constant) uniform Parameters {
     uint vertexCount;
@@ -46,6 +47,11 @@ layout(push_constant) uniform Parameters {
 const uint missing = 0xffffffffu;
 const uint SEED = 0u, REFIT = 1u, QUERY = 2u, COMMIT = 3u, CHECK = 4u;
 const uint UNBUILT = 0u, BUILD = 1u, REUSE = 2u, REFIT_OVERFLOW = 3u;
+
+const uint LOCAL_BUILD = 4u;
+const uint anchorBase = 259u;
+uint changeBase() { return anchorBase + 3u * params.vertexCount; }
+bool changed(uint v) { return cache.words[changeBase() + v] != 0u; }
 
 float motionBudget() { return 0.125 * params.radius; }
 bool needTree() { return params.capacity == 0u || cache.words[0] != REUSE; }
@@ -101,6 +107,29 @@ Box join(Box a, Box b) {
     return Box(min(a.lower, b.lower), max(a.upper, b.upper));
 }
 
+// On a local rebuild mark every cell occupied by a changed edge or face.
+// Hash collisions only cause extra rebuilds. Large primitives conservatively
+// invalidate the filter rather than spending unbounded work marking cells.
+bool dirtyCells(Box bounds, bool mark) {
+    float spacing = 2.0 * params.queryRadius;
+    vec3 a = floor(bounds.lower.xyz / spacing), b = floor(bounds.upper.xyz / spacing);
+    if (any(greaterThan(b - a, vec3(3))) || any(greaterThan(abs(a), vec3(1e8))) ||
+        any(greaterThan(abs(b), vec3(1e8)))) {
+        if (mark) atomicOr(cache.words[2], 1u);
+        return true;
+    }
+    ivec3 lo = ivec3(a), hi = ivec3(b);
+    for (int z = lo.z; z <= hi.z; ++z)
+        for (int y = lo.y; y <= hi.y; ++y)
+            for (int x = lo.x; x <= hi.x; ++x) {
+                uint h = uint(x) * 73856093u ^ uint(y) * 19349663u ^ uint(z) * 83492791u;
+                uint index = 3u + ((h >> 5u) & 255u), bit = 1u << (h & 31u);
+                if (mark) atomicOr(cache.words[index], bit);
+                else if ((cache.words[index] & bit) != 0u) return true;
+            }
+    return false;
+}
+
 shared Box localTree[128];
 
 void refit(uint group) {
@@ -120,16 +149,19 @@ void refit(uint group) {
         uint node = tree + count + id;
         if (params.pass == SEED) {
             Box bounds = Box(vec4(1e20), vec4(-1e20));
+            bool localBuild = params.capacity != 0u && cache.words[0] == LOCAL_BUILD;
             if (edgeTree && id < params.edgeCount) {
                 uvec2 e = edge(id);
                 vec3 a = position(e.x), b = position(e.y);
                 bounds = box(a, b);
+                if (localBuild && (changed(e.x) || changed(e.y))) dirtyCells(bounds, true);
                 if (params.boundsMode == 2u)
                     bounds.upper.w = float(moved(e.x, a) || moved(e.y, b));
             } else if (!edgeTree && id < params.triangleCount) {
                 uvec3 t = triangle(id);
                 vec3 a = position(t.x), b = position(t.y), c = position(t.z);
                 bounds = join(box(a, b), box(c, c));
+                if (localBuild && (changed(t.x) || changed(t.y) || changed(t.z))) dirtyCells(bounds, true);
                 if (params.boundsMode == 2u)
                     bounds.upper.w = float(moved(t.x, a) || moved(t.y, b) || moved(t.z, c));
             }
@@ -321,87 +353,112 @@ float edgeEdge(uint first, uint second, uvec2 e, vec3 a, vec3 b) {
     return squared;
 }
 
-void findContacts(uint id, bool edges) {
+// Cooperate on contiguous leaf tiles. Each tile is visited once per query,
+// with one lane per leaf. Cached lists are striped over the same lanes.
+const uint queryLanes = 8u;
+shared uint hits[64u / queryLanes];
+
+bool findContacts(uint id, bool edges, uint lane, uint row) {
     uvec2 e = edges ? edge(id) : uvec2(id);
     vec3 a = position(e.x), b = edges ? position(e.y) : a;
     uint slot = edges ? params.vertexCount + id : id;
-    uint countBase = 2u + 3u * params.vertexCount;
+    uint countBase = changeBase() + params.vertexCount;
     uint stride = params.vertexCount + params.edgeCount;
     uint list = countBase + stride + slot;
+    Box primitive = box(a, b);
+    bool localBuild = params.capacity != 0u && cache.words[0] == LOCAL_BUILD;
+    // A fresh build anchors every point. On a local rebuild each endpoint
+    // can be one budget either side of its anchor, so allow two per primitive.
+    float padded = params.queryRadius + distanceMargin + (localBuild ? 4.0 : 2.0) * motionBudget();
     bool building = params.capacity != 0u && cache.words[0] == BUILD;
+    if (localBuild)
+        building = changed(e.x) || changed(e.y) || cache.words[2] != 0u ||
+                   dirtyCells(expanded(primitive, padded), false);
     if (params.capacity != 0u && !building) {
         uint count = cache.words[countBase + slot];
         if (count <= params.capacity) {
-            for (uint i = 0u; i < count; ++i) {
+            for (uint i = lane; i < count; i += queryLanes) {
                 uint candidate = cache.words[list + i * stride];
                 if (edges) edgeEdge(id, candidate, e, a, b);
                 else vertexFacet(id, candidate, a);
             }
-            return;
+            return false;
         }
         // This query overflowed. Its tree has been refitted to the current positions.
     }
-    uint found = 0u;
-    float radius = params.queryRadius + distanceMargin + (building ? 2.0 * motionBudget() : 0.0);
-    Box primitive = box(a, b);
+    float radius = building ? padded : params.queryRadius + distanceMargin;
     Box query = expanded(primitive, radius);
     uint tree = edges ? 2u * params.triangleLeaves : 0u;
     uint leaves = edges ? params.edgeLeaves : params.triangleLeaves;
     uint count = edges ? params.edgeCount : params.triangleCount;
     bool queryMoves = params.boundsMode != 2u || moved(e.x, a) || (edges && moved(e.y, b));
     if (!queryMoves && hierarchy.values[tree + 1u].upper.w <= 0.0)
-        return;
-    // Edge pairs are owned by their smaller edge ID. Skip the whole prefix.
-    uint node = edges ? nextNode(leaves + id) : 1u;
+        return false;
+    // Edge pairs are owned by their smaller ID. Start at the first possible tile.
+    uint tiles = max(1u, leaves / queryLanes);
+    uint node = edges ? tiles + id / queryLanes : 1u;
     while (node != 0u) {
         Box bounds = hierarchy.values[tree + node];
         if ((queryMoves || bounds.upper.w > 0.0) && overlaps(query, bounds)) {
-            if (node < leaves) {
+            if (node < tiles) {
                 node *= 2u;
                 continue;
             }
-            uint candidate = node - leaves;
+            uint candidate = (node - tiles) * queryLanes + lane;
+            if (candidate >= count || (edges && candidate <= id)) {
+                node = nextNode(node);
+                continue;
+            }
+            bounds = hierarchy.values[tree + leaves + candidate];
+            if (!queryMoves && bounds.upper.w <= 0.0) {
+                node = nextNode(node);
+                continue;
+            }
             vec3 gap = max(vec3(0), max(primitive.lower.xyz - bounds.upper.xyz,
                                         bounds.lower.xyz - primitive.upper.xyz));
-            if (candidate < count && dot(gap, gap) <= radius * radius) {
+            if (dot(gap, gap) <= radius * radius) {
                 float squared;
                 if (edges) squared = edgeEdge(id, candidate, e, a, b);
                 else squared = vertexFacet(id, candidate, a);
                 if (building && squared <= radius * radius) {
+                    uint found = atomicAdd(hits[row], 1u);
                     if (found < params.capacity) cache.words[list + found * stride] = candidate;
-                    ++found;
                 }
             }
         }
         node = nextNode(node);
     }
-    if (building) {
-        cache.words[countBase + slot] = found;
-        if (found > params.capacity) atomicOr(cache.words[1], 1u);
-    }
+    return building;
 }
 
 // A pair can close by at most twice the greatest vertex motion since the build.
 // A single workgroup decides before any reference positions or lists are overwritten.
-shared uint invalid;
+shared uint changedCount;
 void checkCache() {
     uint lane = gl_LocalInvocationIndex;
-    if (lane == 0u) invalid = uint(cache.words[0] == UNBUILT);
+    bool first = cache.words[0] == UNBUILT;
+    if (lane == 0u) changedCount = 0u;
+    for (uint i = 2u + lane; i < anchorBase; i += gl_WorkGroupSize.x) cache.words[i] = 0u;
     barrier();
-    if (cache.words[0] != UNBUILT) {
-        for (uint v = lane; v < params.vertexCount; v += gl_WorkGroupSize.x) {
-            uint i = 2u + 3u * v;
+    uint count = 0u;
+    for (uint v = lane; v < params.vertexCount; v += gl_WorkGroupSize.x) {
+        uint i = anchorBase + 3u * v;
+        bool update = first;
+        if (!first) {
             vec3 anchor = uintBitsToFloat(uvec3(cache.words[i], cache.words[i + 1u], cache.words[i + 2u]));
-            if (lengthSquared(position(v) - anchor) > motionBudget() * motionBudget()) {
-                atomicOr(invalid, 1u);
-                break;
-            }
+            update = lengthSquared(position(v) - anchor) > motionBudget() * motionBudget();
         }
+        cache.words[changeBase() + v] = uint(update);
+        if (update) ++count;
     }
+    atomicAdd(changedCount, count);
     barrier();
     if (lane == 0u) {
-        cache.words[0] = invalid != 0u ? BUILD : (cache.words[1] != 0u ? REFIT_OVERFLOW : REUSE);
-        if (invalid != 0u) cache.words[1] = 0u;
+        // A single workgroup of vertices is cheaper to rebuild directly.
+        bool rebuild = changedCount > params.vertexCount / 4u || (changedCount != 0u && params.vertexCount <= 64u);
+        cache.words[0] = rebuild ? BUILD : (changedCount != 0u ? LOCAL_BUILD :
+                         (cache.words[1] != 0u ? REFIT_OVERFLOW : REUSE));
+        if (rebuild) cache.words[1] = 0u;
     }
 }
 
@@ -409,9 +466,9 @@ void resetContact(uint vertex) {
     distances.squared[vertex] = floatBitsToUint(params.queryRadius * params.queryRadius);
     for (uint i = 0u; i < 3u; ++i)
         reference.values[3u * vertex + i] = positions.values[3u * vertex + i];
-    if (params.capacity != 0u && cache.words[0] == BUILD) {
+    if (params.capacity != 0u && (cache.words[0] == BUILD || changed(vertex))) {
         for (uint i = 0u; i < 3u; ++i)
-            cache.words[2u + 3u * vertex + i] = floatBitsToUint(positions.values[3u * vertex + i]);
+            cache.words[anchorBase + 3u * vertex + i] = floatBitsToUint(positions.values[3u * vertex + i]);
     }
     resetOutput(vertex);
 }
@@ -420,6 +477,12 @@ void main() {
     uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
     uint id = 64u * group + gl_LocalInvocationID.x;
     uint vertexGroups = groupsFor(params.vertexCount);
+#if !defined(OUTPUT_PAIRS) && !defined(DIVIDE_AND_TRUNCATE)
+    if (params.pass == 5u) {
+        if (id < params.firstCount) distances.squared[id] = floatBitsToUint(contactSum(id));
+        return;
+    }
+#endif
     if (params.pass == CHECK) {
         checkCache();
     } else if (params.pass == SEED) {
@@ -431,12 +494,21 @@ void main() {
     } else if (params.pass == REFIT) {
         if (needTree()) refit(group);
     } else if (params.pass == QUERY) {
-        vertexGroups = groupsFor(params.firstCount);
-        if (group < vertexGroups) {
-            if (id < params.firstCount) findContacts(id, false);
-        } else {
-            uint edgeId = id - 64u * vertexGroups;
-            if (edgeId < params.secondCount) findContacts(edgeId, true);
+        const uint rows = 64u / queryLanes;
+        uint row = gl_LocalInvocationID.x / queryLanes, lane = gl_LocalInvocationID.x % queryLanes;
+        vertexGroups = (params.firstCount + rows - 1u) / rows;
+        bool edges = group >= vertexGroups;
+        uint item = (edges ? group - vertexGroups : group) * rows + row;
+        if (lane == 0u) hits[row] = 0u;
+        barrier();
+        bool building = false;
+        if (item < (edges ? params.secondCount : params.firstCount))
+            building = findContacts(item, edges, lane, row);
+        barrier();
+        if (building && lane == 0u) {
+            uint slot = edges ? params.vertexCount + item : item;
+            cache.words[changeBase() + params.vertexCount + slot] = hits[row];
+            if (hits[row] > params.capacity) atomicOr(cache.words[1], 1u);
         }
     } else if (params.pass == COMMIT && id < params.firstCount) {
         uint first = 3u * id;

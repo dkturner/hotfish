@@ -156,7 +156,9 @@ tensor::Expr SparseBasis::apply(const tensor::Expr& x, bool transpose) const {
     if (transpose) {
         std::vector<uint32_t> rows(n);
         for (uint32_t i = 0; i < n; ++i) rows[i] = i / width;
-        return scatter_sum(ids, gather(x, constant({n}, rows)) * coeff, size);
+        // Store weighted samples once so the tensor planner can reduce each
+        // control in fixed sample order, including repeated knots and seams.
+        return scatter_sum(ids, materialize(gather(x, constant({n}, rows)) * coeff), size);
     }
     shape[0] = count;
     shape.insert(shape.begin() + 1, width);

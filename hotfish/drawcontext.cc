@@ -78,6 +78,7 @@ public:
         lastPassExtent = {};
         recordedPasses.clear();
         commands.clear();
+        computePlans.clear();
         if (swapchain) {
             auto result = vkAcquireNextImageKHR(
                 device->vkDevice, swapchain->vkSwapchain(), UINT64_MAX,
@@ -270,8 +271,19 @@ public:
             return;
         }
         guardRecordMode();
-        auto prepared = _prepareComputeBatch(*device, batch, descriptorPools,
-                                              [this](IResourceOwner& resource) { retain(resource); });
+        // Sequence::withBatch checks resource liveness on every call. Within this
+        // frame the first recording retains the groups and owns the descriptor sets.
+        const auto key = std::pair{batch.plan, batch.repetitions};
+        if (batch.plan) {
+            if (auto it = computePlans.find(key); it != computePlans.end()) {
+                endActivePass();
+                commands.emplace_back(it->second);
+                return;
+            }
+        }
+        auto prepared = std::make_shared<RecordedComputeBatch>(_prepareComputeBatch(
+            *device, batch, descriptorPools, [this](IResourceOwner& resource) { retain(resource); }));
+        if (batch.plan) computePlans.emplace(key, prepared);
         endActivePass();
         commands.emplace_back(std::move(prepared));
     }
@@ -291,8 +303,8 @@ public:
         };
         for (const auto& command : commands) {
             if (auto* compute = std::get_if<RecordedCompute>(&command); compute && writes(*compute)) return true;
-            if (auto* batch = std::get_if<RecordedComputeBatch>(&command);
-                batch && batch->repetitions && std::ranges::any_of(batch->commands, writes)) return true;
+            if (auto* batch = std::get_if<PreparedBatch>(&command);
+                batch && (*batch)->repetitions && std::ranges::any_of((*batch)->commands, writes)) return true;
         }
         return false;
     }
@@ -700,7 +712,9 @@ private:
     std::vector<VkCommandBuffer> secondaryBuffers;
     std::unique_ptr<FrameQueries> queries;
     std::vector<RecordedPass> recordedPasses;
-    std::vector<std::variant<size_t, RecordedCompute, RecordedComputeBatch, RecordedCopy>> commands;
+    using PreparedBatch = std::shared_ptr<const RecordedComputeBatch>;
+    std::map<std::pair<std::shared_ptr<const std::byte>, uint32_t>, PreparedBatch> computePlans;
+    std::vector<std::variant<size_t, RecordedCompute, PreparedBatch, RecordedCopy>> commands;
     std::function<void(hotfish::DrawContext&)> passFinish;
     std::vector<std::function<void()>> submittedCallbacks;
     std::vector<GraphicsBindings> graphicsBindings;
@@ -886,8 +900,8 @@ private:
         if (queries) queries->mark(renderCmdBuf, compute.pipeline->profileLabel);
     }
 
-    void write(const RecordedComputeBatch& batch, ResourceAccessTracker& tracker) {
-        batch.record(renderCmdBuf, tracker);
+    void write(const PreparedBatch& batch, ResourceAccessTracker& tracker) {
+        batch->record(renderCmdBuf, tracker);
         if (queries) queries->mark(renderCmdBuf, "compute batch");
     }
 
@@ -951,6 +965,7 @@ private:
         device->transientDescriptors.recycle(descriptorPools);
         recordedPasses.clear();
         commands.clear();
+        computePlans.clear();
         graphicsBindings.clear();
         passPreparations.clear();
         passFinish = {};

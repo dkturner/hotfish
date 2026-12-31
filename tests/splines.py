@@ -266,6 +266,23 @@ class Splines(unittest.TestCase):
         expected = np.linalg.solve(K + mass*np.eye(rest.size), (f + mass*direction).ravel())
         np.testing.assert_allclose(actual.ravel(), expected, atol=2e-6)
 
+        # One step from an accurate estimate must preserve it. A loose
+        # tolerance accepts the first cold correction for this near-diagonal system.
+        guess = tensor.input("guess", rest.shape)
+        warm = model.fabric_solve(x, old, dt, ext, initial=guess, linear_iterations=1)
+        adaptive = model.fabric_solve(x, old, dt, ext, relative_tolerance=.9, linear_iterations=4)
+        first = model.fabric_solve(x, old, dt, ext, linear_iterations=1)
+        warm_q, adaptive_q, first_q = evaluate([x, d, guess], [warm, adaptive, first],
+                                              [*args, upload(expected.reshape(rest.shape)).view])
+        np.testing.assert_allclose(warm_q.ravel(), expected, atol=2e-6)
+        np.testing.assert_array_equal(adaptive_q, first_q)
+        self.assertGreater(np.linalg.norm(first_q.ravel()-expected), 1e-5)
+        for tolerance in (-.1, 1., float("nan")):
+            with self.assertRaises(ValueError):
+                model.fabric_solve(x, old, dt, ext, relative_tolerance=tolerance)
+        with self.assertRaises(ValueError):
+            model.fabric_solve(x, old, dt, ext, initial=guess[0])
+
     def test_custom_law_and_field(self):
         panel = geom.BSplineSurface.rectangle(1, 1, (1, 1), degree=2)
         model = physics.Model(gravity=(0, 0, 0))

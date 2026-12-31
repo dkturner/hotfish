@@ -18,8 +18,7 @@ from cloth_belt import DT, RELEASE, Outfit, direct, scene_graph, tensor
 # Knot refinement, collision intervals, shading intervals, comparison case.
 CASES = {
     "default": (1, (25, 33), (45, 72), "contact"),
-    # Parallel scatter reductions can round differently between runs.
-    # Compare render-only changes against this repeat of the same solve.
+    # Check repeatability independently of changes to the display grid.
     "repeat": (1, (25, 33), (45, 72), "default"),
     "render": (1, (25, 33), (90, 144), "default"),
     "contact": (1, (40, 56), (45, 72), "fine"),
@@ -91,13 +90,15 @@ def run(case, frames, output):
     graph.compile().run(device)
     q = np.frombuffer(host.view.buffer.get_data(), np.float32).reshape(-1, 3)
     metrics = measure(outfit, q, sample(max(0, frames*steps-round(RELEASE/DT))))
-    np.savez(output, **metrics, adapter=device.adapter.name, controls=len(q), mass=outfit.mass,
+    np.savez(output, **metrics, adapter=device.adapter.name, controls=len(q), control_positions=q, mass=outfit.mass,
              samples=outfit.nc, vertices=len(outfit.uv), ms=np.median(times), rss=rss)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--frames", type=int, default=6, help="60 Hz frames per case, including one warm-up")
+    parser.add_argument("--check-repeatability", action="store_true",
+                        help="Fail if the repeat or higher display resolution changes any final control position")
     parser.add_argument("--case", choices=CASES, help=argparse.SUPPRESS)
     parser.add_argument("--output", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -125,6 +126,12 @@ def main():
         print(f"{name:8} {row['controls']:7} {row['samples']:7} {row['vertices']:6} {row['mass']:.4f} "
               f"{row['ms']:8.2f} {row['rss']:7.1f} {row['penetration']:8.3f} {row['deficit']:10.3f} "
               f"{row['gap']:7.4f} {row['angle']:8.4f} {rms:6.3f} {ref}")
+
+    if args.check_repeatability:
+        reference = results["default"]["control_positions"]
+        for name in ("repeat", "render"):
+            if not np.array_equal(reference, results[name]["control_positions"]):
+                raise SystemExit(f"{name} changed the final control positions")
 
 
 if __name__ == "__main__":

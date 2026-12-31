@@ -1690,6 +1690,35 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
         self.assertEqual([p.label for p in report.passes], ["compute batch"] if gpu else [])
         self.assertEqual(struct.unpack_from("=f", state.view.buffer.get_data()), (13333,))
 
+    def test_tensor_sequence_frame_cache(self):
+        device = self._graphics_compute_device()
+        state = tensor.Tensor(device, (1,), host_visible=True)
+        scratch = tensor.Tensor(device, (1,))
+        state.view.buffer.set_data(0, array("f", [0]))
+        x = tensor.input("x", (1,))
+        update = tensor.compile(device, [x], [x+1])
+        seq = tensor.Sequence()
+
+        def append_pair():
+            seq.append(update, [state.view], [scratch.view])
+            seq.append(update, [scratch.view], [state.view])
+
+        append_pair()
+        frame = device.draw_context()
+        seq.record(frame)
+        seq.record(frame)
+        seq.record(frame, repetitions=2)
+        append_pair()
+        seq.record(frame)
+        frame.submit().wait()
+        self.assertEqual(struct.unpack("f", state.view.buffer.get_data()), (12.,))
+        # Descriptor pools can be recycled between frames.
+        frame = device.draw_context()
+        seq.record(frame)
+        seq.record(frame)
+        frame.submit().wait()
+        self.assertEqual(struct.unpack("f", state.view.buffer.get_data()), (20.,))
+
     def test_structured_shader(self):
         device = self._compute_device()
         # Offset, padded rows and non-unit channel stride. Channel zero is
@@ -3476,6 +3505,29 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
             self.assertGreater(height, .004)
             self.assertLessEqual(height, .005)
 
+    def test_surface_projection_spatial_fields(self):
+        device = self._graphics_compute_device()
+        grid = geom.SignedDistanceField((-.01, -.01, -.01), (3, 3, 3), .01,
+                                        array("f", [z*.01 for z in (-1, 0, 1) for _ in range(9)]))
+        # The centroid alone reaches the translated grid. Field 31 exercises
+        # the high mask bit. Field 32 uses the unrestricted list fallback.
+        for count, x in ((32, .5), (33, .5), (1, 2.)):
+            fields = physics.SDFCollection(device, [physics.DistanceField(j, grid) for j in range(count)], 1,
+                                           region=((-1., -1., -1.), (1., 1., 1.)))
+            old, velocity, predicted = (tensor.Tensor(device, (3, 3), host_visible=True) for _ in range(3))
+            points = array("f", [x-.12, -.06, 0, x+.12, -.06, 0, x, .12, 0])
+            for t in (old, predicted):
+                t.view.buffer.set_data(0, points)
+            projection = physics.SurfaceProjection(fields, [(0, 1, 2)], old.view, velocity.view,
+                                                   predicted.view, clearance=.005)
+            far, near = linalg.Mat4f.identity(), linalg.Mat4f.identity()
+            far[3].x, near[3].x = -3., x
+            fields.prepare(0, [[far]*count, [far]*(count-1)+[near]])
+            projection.stage(0, 1, .01).run(device)
+            for z in struct.unpack("9f", old.view.buffer.get_data())[2::3]:
+                self.assertGreater(z, .004)
+                self.assertLessEqual(z, .005)
+
     def test_cloth_contact_vjp(self):
         device = self._graphics_compute_device()
         for edges in (False, True):
@@ -4379,6 +4431,44 @@ void main() {
                 self.assertEqual(actual_bounds, bounds)
                 for a, b in zip(actual, wanted):
                     self.assertAlmostEqual(a, b, delta=1e-5 * max(1, abs(b)))
+
+    def test_cloth_local_rebuild_and_ordered_contacts(self):
+        device = self._graphics_compute_device()
+        # Keep a cluster of nearby faces and a distant patch in one tree.
+        # One face jumps from the distant patch into an unchanged vertex's
+        # search region, then moves inside the anchor budget and leaves again.
+        points = [(x, y, .001*(i+1) if i < 12 else .5+i*.01)
+                  for i in range(24) for x, y in ((0, 0), (.03, 0), (0, .03))]
+        points.append((.01, .01, 0))
+        n = len(points)
+        surface = physics.Surface(device, points, [(i, i+1, i+2) for i in range(0, n-1, 3)])
+        state = tensor.Tensor(device, (n, 3), host_visible=True)
+        outputs = [tensor.Tensor(device, shape, host_visible=True) for shape in ((n, 3, 3), (n,))]
+        header = tensor.Tensor(device, (2,), dtype=hotfish.uint32, host_visible=True)
+        stages = []
+        for capacity in (0, 128, 2):
+            index = surface.index(state, .02, cache_capacity=capacity)
+            graph = tensor.StreamGraph(device)
+            graph.stage(index.contacts(state, 1/180, physics.NormalBarrier(20000)))
+            for src, dst in zip((index.blocks, index.squared_distances), outputs):
+                graph.output(graph.input(src), dst)
+            graph.output(graph.input(tensor.TensorView(index.cache, (2,), dtype=hotfish.uint32)), header)
+            stages.append((index, graph.compile()))
+
+        for height, status in ((.73, 1), (.0008, 4), (.0006, 2), (.73, 4)):
+            points[-4:-1] = [(x, y, height) for x, y, _ in points[-4:-1]]
+            state.view.buffer.set_data(0, array("f", chain.from_iterable(points)))
+            results = []
+            for index, stage in stages:
+                stage.run(device)
+                results.append(tuple(bytes(t.view.buffer.get_data()) for t in outputs))
+                if index.capacity == 128:
+                    self.assertEqual(struct.unpack("2I", header.view.buffer.get_data())[0], status)
+            self.assertEqual(results[1], results[0])
+            self.assertEqual(results[2], results[0])
+            self.assertAlmostEqual(struct.unpack_from("f", results[0][1], 4*(n-1))[0],
+                                   min(height, .001)**2, delta=1e-10)
+            self.assertLess(struct.unpack_from("f", results[0][0], 36*(n-1)+8)[0], 0.)
 
     def test_cloth_ogc_self_friction(self):
         examples = ASSETS.resolve().parent / "doc" / "tutorial" / "examples"

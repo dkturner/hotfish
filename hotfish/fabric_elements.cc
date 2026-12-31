@@ -289,13 +289,13 @@ struct Support {
     Kernel diagonal, action;
 
     List derivatives(Expr x) const {
-        auto values = materialize(gather(x, ids));
-        List result;
-        for (int j = 0; j < 5; ++j) {
-            auto w = unsqueeze(select(weights, 3, j), 3);
-            result.push_back(sum(w * values, 1));
-        }
-        auto jet = materialize(unsqueeze(concat(result, -1), 1));
+        // Contract all five basis derivatives with the same gathered xyz row.
+        // A single materialized vector sum shares the support traversal, with
+        // no intermediate (points, support, batch, 3) position buffer.
+        auto points = ids.shape()[0], width = ids.shape()[1], batch = x.shape()[1];
+        auto terms = unsqueeze(weights, 4) * unsqueeze(gather(x, ids), 3);
+        auto vectors = batch == 1 ? reshape(terms, {points, width, 15}) : terms;
+        auto jet = reshape(materialize(sum(vectors, 1)), {points, 1, batch, 15});
         List columnsOfJet;
         columns(columnsOfJet, jet);
         return columnsOfJet;
@@ -345,7 +345,7 @@ struct Support {
         }
     }
 
-    Expr assemble(uint32_t n, const std::optional<Expr>& direction = {}) const {
+    Expr assemble(uint32_t n, const std::optional<Expr>& direction = {}, const std::optional<Expr>& active = {}) const {
         auto inputs = args;
         const auto& kernel = direction ? action : diagonal;
         if (direction) {
@@ -353,7 +353,8 @@ struct Support {
             inputs.insert(inputs.end(), d.begin(), d.end());
         }
         auto terms = stack(mapElements(kernel.inputs, kernel.outputs, inputs));
-        return materialize(scatter_sum(ids, materialize(terms), n));
+        if (active) terms = where(*active, terms, 0.f);
+        return scatter_sum(ids, materialize(terms), n);
     }
 };
 
@@ -369,13 +370,14 @@ Expr applySymmetric(Expr H, Expr x) {
     return stack(std::array{a * u + b * v + c * w, b * u + d * v + e * w, c * u + e * v + f * w});
 }
 
-Expr coupled(const std::vector<Support>& panels, const VertexBlock& external, Expr mobile, uint32_t iterations) {
+Expr coupled(const std::vector<Support>& panels, const VertexBlock& external, Expr mobile, uint32_t iterations,
+             float tolerance, const std::optional<Expr>& initial) {
     if (!iterations) throw std::invalid_argument("expected positive fabric linear iterations");
     auto n = external.force.shape()[0];
-    auto assemble = [&](const std::optional<Expr>& direction = {}) {
-        auto rows = panels.front().assemble(n, direction);
-        for (size_t j = 1; j < panels.size(); ++j) rows = rows + panels[j].assemble(n, direction);
-        return materialize(rows);
+    auto assemble = [&](const std::optional<Expr>& direction = {}, const std::optional<Expr>& active = {}) {
+        auto rows = panels.front().assemble(n, direction, active);
+        for (size_t j = 1; j < panels.size(); ++j) rows = rows + panels[j].assemble(n, direction, active);
+        return panels.size() == 1 ? rows : materialize(rows);
     };
     auto block = unpackElastic(assemble()) + external;
     auto H = materialize(block.hessian);
@@ -389,12 +391,17 @@ Expr coupled(const std::vector<Support>& panels, const VertexBlock& external, Ex
         return materialize(mobile * stack(mapElements(solveBlock.inputs, solveBlock.outputs, inputs)));
     };
     auto inner = [](Expr a, Expr b) { return materialize(unsqueeze(sum(sum(a * b, 2), 0), 1)); };
-    auto r = materialize(block.force * mobile);
+    auto apply = [&](Expr d, const std::optional<Expr>& active = {}) {
+        return materialize(applySymmetric(external.hessian, d) + assemble(d, active));
+    };
+    Expr delta = initial ? materialize(*initial) : Expr(0);
+    auto r = materialize((initial ? block.force - apply(delta) : block.force) * mobile);
     auto p = precondition(r);
     auto rho = inner(r, p);
-    Expr delta(0);
+    auto threshold = rho * (tolerance * tolerance);
+    std::optional<Expr> active;
     for (uint32_t j = 0; j < iterations; ++j) {
-        auto Ap = materialize(applySymmetric(external.hessian, p) + assemble(p));
+        auto Ap = apply(p, active);
         auto curvature = inner(p, Ap);
         // Truncate at non-positive curvature for indefinite exact tangents.
         auto alpha =
@@ -404,21 +411,27 @@ Expr coupled(const std::vector<Support>& panels, const VertexBlock& external, Ex
         r = materialize((r - alpha * Ap) * mobile * greater(curvature, 1e-25f));
         auto z = precondition(r);
         auto next = inner(r, z);
-        p = materialize(z + (next / maximum(rho, 1e-25f)) * p);
+        auto direction = z + (next / maximum(rho, 1e-25f)) * p;
+        if (tolerance > 0) {
+            active = materialize(greater(next, threshold));
+            direction = where(*active, direction, 0.f);
+        }
+        p = materialize(direction);
         rho = next;
     }
     return delta;
 }
 
 Expr solvePanels(const FabricModel& model, Expr x, Expr old, float dt, const VertexBlock& external, Expr mobile,
-                 std::span<const uint32_t> mapping, uint32_t iterations, const std::optional<Expr>& field = {}) {
+                 std::span<const uint32_t> mapping, uint32_t iterations, const std::optional<Expr>& field = {},
+                 float tolerance = 0, const std::optional<Expr>& initial = {}) {
     std::vector<Support> panels;
     uint32_t offset = 0;
     for (const auto& [id, p] : model.panels) {
         panels.emplace_back(p, offset, mapping.subspan(p.first, p.areas.size()), x, old, dt, field);
         offset += p.quadrature.size();
     }
-    return coupled(panels, external, mobile, iterations);
+    return coupled(panels, external, mobile, iterations, tolerance, initial);
 }
 
 // Direct anchors in an edge or a painted field are independent unless
@@ -538,7 +551,14 @@ Expr fabricTangentProduct(const Panel& panel, Expr x, Expr old, Expr direction, 
 }
 
 Expr fabricSolve(const FabricModel& model, Expr x, Expr old, float dt, const VertexBlock& ext,
-                 std::span<const uint32_t> mapping, uint32_t iterations) {
+                 std::span<const uint32_t> mapping, uint32_t iterations, float tolerance, std::optional<Expr> initial) {
+    if (!(tolerance >= 0 && tolerance < 1))
+        throw std::invalid_argument("expected fabric relative tolerance in [0, 1)");
+    if (initial) {
+        if (initial->shape() != x.shape() || initial->dtype() != DType::float32)
+            throw std::invalid_argument("expected a float32 initial displacement matching the positions");
+        initial = unsqueeze(*initial, 1);
+    }
     if (x.shape().size() != 2 || x.shape()[1] != 3 || x.shape() != old.shape() || x.shape() != ext.force.shape() ||
         ext.hessian.shape() != Shape{x.shape()[0], 6} || x.dtype() != DType::float32 || old.dtype() != DType::float32 ||
         ext.force.dtype() != DType::float32 || ext.hessian.dtype() != DType::float32)
@@ -555,7 +575,8 @@ Expr fabricSolve(const FabricModel& model, Expr x, Expr old, float dt, const Ver
     if (mapping.size() != size || std::ranges::any_of(mapping, [&](auto i) { return i >= x.shape()[0]; }))
         throw std::invalid_argument("invalid spline control mapping");
     VertexBlock external{unsqueeze(ext.force, 1), unsqueeze(ext.hessian, 1)};
-    return select(solvePanels(model, unsqueeze(x, 1), unsqueeze(old, 1), dt, external, 1, mapping, iterations), 1, 0);
+    return select(solvePanels(model, unsqueeze(x, 1), unsqueeze(old, 1), dt, external, 1, mapping, iterations,
+                              {}, tolerance, initial), 1, 0);
 }
 
 StateExpressions::Deformable fabricStep(const FabricModel& model, const SoftTopology& topology, Vec3 gravity,

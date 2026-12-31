@@ -2082,8 +2082,9 @@ struct Program::Impl {
                 ++counts[row];
         const auto width = std::ranges::max(counts);
         const uint64_t words = uint64_t(width) * rows;
-        // Long or mostly empty padded rows cost more than the atomic path.
-        if (!width || width > workgroupSize || words > 2 * uint64_t(indices.data->size()) || words >= firstDynamicExtent)
+        // Quadratic shell supports have up to 144 terms per control. Allow
+        // partially occupied tables for panels sharing a global row space.
+        if (!width || width > 4 * workgroupSize || words > 4 * uint64_t(indices.data->size()) || words >= firstDynamicExtent)
             return {};
         if (auto* device = dynamic_cast<IVulkanDevice*>(resources->ownerDevice());
             device && words * sizeof(uint32_t) > device->vkDeviceProperties()->limits.maxStorageBufferRange)
@@ -2098,18 +2099,22 @@ struct Program::Impl {
         return table;
     }
 
-    bool emitSegmentedScatter(Instruction& step, std::span<const uint32_t> segments) {
+    struct SegmentTable {
+        size_t slot = 0;
+        uint32_t width = 0;
+    };
+    using SegmentTables = std::map<std::pair<size_t, uint32_t>, SegmentTable>;
+
+    bool emitSegmentedScatter(Instruction& step, SegmentTable segments) {
         const auto storage = scratchType(step.type);
-        const auto slot = inputBuffers + outputs.size() + scratch.size();
-        scratch.push_back({Layout({uint32_t(segments.size())}), sizeof(uint32_t), uploadWords(segments)});
         ShaderEmitter reduce(*this);
         ShaderEmitter::Scope scope{"    "};
-        const auto table = reduce.buffer(slot, DType::uint32, ComputeAccess::read);
+        const auto table = reduce.buffer(segments.slot, DType::uint32, ComputeAccess::read);
         const auto width = reduce.stride(step.layout, 0);
         reduce.line(scope, "uint row = i / " + width + ";");
         reduce.line(scope, std::string(computeType(step.type)) + " acc = " + zero(step.type) + ";");
         const auto rows = step.layout.shape.front();
-        reduce.line(scope, "for (uint k = 0u; k < " + literal(segments.size() / rows) + "; ++k) {");
+        reduce.line(scope, "for (uint k = 0u; k < " + literal(segments.width) + "; ++k) {");
         auto inner = scope.nested();
         reduce.line(inner, "uint sourceRow = " + table + "[k * " + literal(rows) + " + row];");
         reduce.line(inner, "if (sourceRow == 0xffffffffu) break;");
@@ -2127,16 +2132,26 @@ struct Program::Impl {
     }
 
     // Returns true when the reduction has written the program's sole output directly.
-    bool emitScatterStages(Instruction& step) {
+    bool emitScatterStages(Instruction& step, SegmentTables& tables) {
         const auto storage = scratchType(step.type);
         const auto values = instructions[step.b].kind;
         // Stored values make each iteration a load. An unmaterialized expression
         // keeps the existing parallel evaluation over source elements.
         const bool stored = values == Kind::input || values == Kind::materialize || values == Kind::literal;
-        const auto segments = stored && step.op == Op::add ? scatterSegments(instructions[step.a], step.layout.shape.front())
-                                     : std::vector<uint32_t>{};
-        if (!segments.empty())
-            return emitSegmentedScatter(step, segments);
+        if (stored && step.op == Op::add && instructions[step.a].kind == Kind::literal) {
+            // Reuse the same read-only topology across the diagonal and all
+            // tangent products, even when their component counts differ.
+            const auto rows = step.layout.shape.front();
+            auto [it, inserted] = tables.try_emplace(std::pair{step.a, rows});
+            if (inserted) {
+                const auto words = scatterSegments(instructions[step.a], rows);
+                if (!words.empty()) {
+                    it->second = {inputBuffers + outputs.size() + scratch.size(), uint32_t(words.size() / rows)};
+                    scratch.push_back({Layout({uint32_t(words.size())}), sizeof(uint32_t), uploadWords(words)});
+                }
+            }
+            if (it->second.width) return emitSegmentedScatter(step, it->second);
+        }
 
         // Packed, full-width results can be cleared and accumulated in place.
         // Narrow results still convert from a full-width accumulator after the scatter.
@@ -2383,6 +2398,7 @@ struct Program::Impl {
     void planStages(const std::set<size_t>& splitConcats, LiteralTable& literals, bool allowRuntime) {
         const size_t firstScratch = inputBuffers + outputs.size();
         bool outputWritten = false;
+        SegmentTables tables;
         for (size_t id = 0; id < instructions.size(); ++id) {
             auto& step = instructions[id];
             if (step.kind == Kind::literal) {
@@ -2392,7 +2408,7 @@ struct Program::Impl {
             } else if (step.kind == Kind::reduce) {
                 planReduction(id, allowRuntime);
             } else if (step.kind == Kind::scatter) {
-                outputWritten = emitScatterStages(step);
+                outputWritten = emitScatterStages(step, tables);
             } else if (step.kind == Kind::concat && splitConcats.contains(id)) {
                 emitSplitConcat(step);
             } else if (step.kind == Kind::materialize) {
@@ -2401,11 +2417,36 @@ struct Program::Impl {
                 ShaderEmitter emitter(*this);
                 ShaderEmitter::Scope scope{"    "};
                 const auto target = emitter.buffer(step.scratchSlot, storage, ComputeAccess::write);
+                const auto& source = instructions[step.a];
+                if (source.kind == Kind::reduce && source.op == Op::sum && source.axis == 1 &&
+                    source.type == DType::float32 && !source.partialCount && !source.runtimeReduction &&
+                    step.layout.shape.size() == 2 && step.layout.shape.back() >= 2 && step.layout.shape.back() <= 16) {
+                    emitter.emitVectorSum(source, target, scope);
+                    stages.push_back(emitter.finish(Layout({step.layout.shape.front()})));
+                    continue;
+                }
                 // Materialized local blocks have the same row fusion opportunity
                 // as program outputs. Share the strain and its derivatives across lanes.
+                // A scalar predicate on an entire stack is uniform across the
+                // dispatch. For converged iterative solves skip the expensive
+                // row expression while still defining every scratch element.
+                const bool guarded = source.kind == Kind::choose && instructions[source.c].layout.size == 1 &&
+                                     instructions[source.b].kind == Kind::constant &&
+                                     instructions[source.a].layout.shape == step.layout.shape;
                 auto rows = !step.layout.shape.empty() && step.layout.shape.back() <= 16
-                          ? stackedComponents(step.a) : std::nullopt;
+                          ? stackedComponents(guarded ? source.a : step.a) : std::nullopt;
                 if (rows) {
+                    if (guarded) {
+                        const auto condition = emitter.emit(source.c, "0u", scope);
+                        const auto fallback = emitter.emit(source.b, "0u", scope);
+                        const auto width = literal(rows->size());
+                        emitter.line(scope, "if (" + condition + " == " + zero(instructions[source.c].type) + ") {");
+                        auto body = scope.nested();
+                        emitter.line(body, "for (uint j = 0u; j < " + width + "; ++j) " + target +
+                                           "[i * " + width + " + j] = " + fallback + ";");
+                        emitter.line(body, "return;");
+                        emitter.line(scope, "}");
+                    }
                     for (size_t j = 0; j < rows->size(); ++j) {
                         auto value = emitter.emit((*rows)[j], "i", scope);
                         emitter.line(scope, target + "[i * " + literal(rows->size()) + " + " + literal(j) +
@@ -3439,6 +3480,7 @@ struct Sequence::Impl {
     mutable std::vector<Invocation> controlTests;
     mutable std::vector<ComputeDispatch> dispatches;
     mutable std::vector<size_t> descriptorSources;
+    mutable std::shared_ptr<const std::byte> plan;
     mutable std::unique_ptr<ResourceGroup> control;
 
     void require(IResourceOwner& resource, std::vector<std::weak_ptr<IResourceOwner>>& added) const {
@@ -3612,6 +3654,7 @@ struct Sequence::Impl {
         for (size_t i = 0; i < dispatches.size(); ++i)
             descriptorSources.push_back(*first.insert(i).first);
         if (first.size() == dispatches.size()) descriptorSources.clear();
+        plan = std::make_shared<const std::byte>();
         built = true;
     }
 
@@ -3624,7 +3667,7 @@ struct Sequence::Impl {
             throw std::invalid_argument("tensor sequence belongs to another device");
         auto retained = retain();
         build();
-        return submit(ComputeBatch{dispatches, repetitions, descriptorSources});
+        return submit(ComputeBatch{dispatches, repetitions, descriptorSources, plan});
     }
 };
 

@@ -258,6 +258,19 @@ including the time step squared on force and stiffness terms. The
 optional ``mapping`` lists a shared row for every control in panel order.
 Sum both panels' contributions to mass at a stitched control.
 
+For a warm start, pass an ``initial`` float32 displacement with the same
+shape as ``x``. The solver applies the tangent to this estimate once to
+form the initial residual. Discard an old estimate after large contact
+or pose changes.
+
+Set ``relative_tolerance`` to a fraction such as ``1e-3`` to stop updating
+the displacement when the preconditioned residual norm falls to that
+fraction of its starting value. The GPU skips the remaining element
+tangent evaluations. The compiled graph still dispatches the remaining
+stages up to ``linear_iterations``. The defaults use a zero displacement
+estimate and a fixed iteration budget. Gradients follow the selected
+iteration path.
+
 .. code-block:: python
 
    # One panel. Each position or target expression has shape (controls, 3).
@@ -1393,12 +1406,24 @@ of current positions. Start from an intersection-free surface.
    blocks = physics.VertexBlock.unpack(graph.input(index.blocks))
 
 This stage refreshes exact closest features using refitted bounding volume
-trees and cached candidates. A list that overflows falls back to traversal.
+trees and cached candidates. Eight GPU lanes share each query. When a
+small set of vertices moves beyond the cache margin, the index marks
+the new spatial cells of affected edges and faces. It rebuilds nearby
+lists and lists belonging to the moved primitives. A hash collision can
+cause an extra rebuild. Large changes trigger a full rebuild. A list
+that overflows falls back to traversal.
+
 The stage writes a force and six symmetric Hessian entries per vertex, scaled
 by `dt**2`. It also saves the reference positions and minimum squared
 distances, capped at the squared search radius. By default, pairs up to
 2.5 times the force radius constrain motion, even when they contribute no
 force. Set `query_radius` on `surface.index()` to change this range.
+
+For the fused contact response, integer accumulators sum float32 terms
+independently of the order in which GPU threads encounter contacts.
+This uses 396 bytes of scratch space per vertex. If the total would
+exceed 32 MiB, the index uses floating-point atomics instead. The order
+of explicitly emitted contact pairs can still vary.
 
 For a custom law, use the same traversal to emit closest features. The
 following expressions reproduce the built-in response for a sufficiently
@@ -1644,7 +1669,13 @@ The ``groups`` argument of ``bound_displacement`` advances each seam
 triple by its smallest safe fraction, preserving tangent continuity.
 
 `SurfaceProjection` queries the moving character at the cloth triangles
-and rope segments. Transfer the cloth displacement and velocity change
+and rope segments. Each projection pass evaluates an edge midpoint or
+triangle centre once for all its incident vertices. With a finite query
+region and up to 32 bone grids, a 16 × 16 × 16 grid of field masks
+culls distant bones across the prepared poses. Samples outside the
+region check every field.
+
+Transfer the cloth displacement and velocity change
 back with the transpose basis, weighting by the rest area at each sample
 and dividing by the accumulated area at each control. Resample the
 resulting displacement and transfer the remaining correction along
@@ -1661,11 +1692,14 @@ With NumPy installed, run the short comparison or extend it into the walk.
 .. code-block:: console
 
    python samples/benchmark_poncho.py
-   python samples/benchmark_poncho.py --frames 90
+   python samples/benchmark_poncho.py --frames 90 --check-repeatability
 
-Each case runs in a fresh process. Knot insertion preserves the initial
-surface and the flat patterns. The final positions are compared at the
-same 61 by 89 parameter samples on each panel. RMS is the root mean
+Each case runs in a fresh process. The optional repeatability check
+requires exact equality of the final float32 control positions for the
+default, repeat and higher display resolution cases. It compares runs on
+one device and driver. Knot insertion preserves the initial surface and the
+flat patterns. Each run evaluates the final surface on the same 61 by 89
+parameter grid on each panel. RMS is the root mean
 square distance to the indicated comparison case. Depth measures the
 largest sampled penetration into any animated bone grid. Deficit also
 counts encroachment into the 16 mm clearance. The seam columns report
@@ -1677,9 +1711,9 @@ submission and waiting. It excludes initialisation, the first frame,
 rasterisation and diagnostic readback. RSS is peak process memory in MiB
 where available. A discrete GPU's dedicated memory is outside this measure.
 
-One 90-frame run with the Debug build on an RTX 4090 gave the following
-medians over 89 warm frames. The repeat used the default settings in a
-separate process. The render case increased the display grid to 90 by 144.
+One 90-frame run with the Release build on a shared RTX 4090 gave the
+following medians over 89 warm frames. The repeat used the default
+settings in a separate process. The render case increased the display grid to 90 by 144.
 The last three cases used a 40 by 56 collision grid.
 
 .. list-table::
@@ -1695,60 +1729,59 @@ The last three cases used a 40 by 56 collision grid.
    * - Default
      - 806
      - 1,756
-     - 99.2
-     - 623
-     - 3.33
-     - 135.6 vs contact
+     - 60.2
+     - 615
+     - 3.24
+     - 141.0 vs contact
    * - Repeat
      - 806
      - 1,756
-     - 101.5
-     - 598
-     - 1.35
-     - 32.6 vs default
+     - 60.6
+     - 589
+     - 3.24
+     - 0.0 vs default
    * - Render
      - 806
      - 1,756
-     - 89.6
-     - 612
-     - 1.65
-     - 33.3 vs default
+     - 58.0
+     - 603
+     - 3.24
+     - 0.0 vs default
    * - Contact
      - 806
      - 4,656
-     - 89.9
-     - 599
-     - 0.84
-     - 78.4 vs fine
+     - 84.6
+     - 594
+     - 4.69
+     - 76.1 vs fine
    * - Medium
      - 2,928
      - 4,656
-     - 136.8
-     - 635
-     - 1.79
-     - 52.2 vs fine
+     - 85.5
+     - 626
+     - 1.36
+     - 58.1 vs fine
    * - Fine
      - 6,370
      - 4,656
-     - 170.1
-     - 658
-     - 3.67
+     - 97.7
+     - 652
+     - 4.30
      - Reference
 
 At frame 90 all cases had zero sampled body penetration, zero measured
 seam gap and a tangent mismatch below 0.001 degrees. Mass stayed at
-0.4315 kg. The collision grid still affects drape substantially. With
-the denser contact grid, refinement reduced the difference from the
-finest run from 78.4 to 52.2 mm. Repeating the default case alone gave
-32.6 mm RMS variation. These results do not establish convergence.
-The timings are from individual runs on a shared machine. Small timing
-differences between cases can reflect other work on the host.
+0.4315 kg. The default, repeat and render cases had identical final
+control positions. The collision grid still affects drape substantially.
+On the denser grid, refinement reduced the difference from the finest
+run from 76.1 to 58.1 mm RMS. These results do not establish convergence.
 
-Parallel reductions can round differently between runs and small
-differences can accumulate through frictional contact. For a direct
-render-independence check, the spline tests evaluate both display grids
-from the same state, compare shared samples and check that every control
-is unchanged.
+GPU load varied during testing. In a separate comparison alternating
+frames of the original and optimised Release builds on the same busy
+GPU, the median default frame fell from 88.3 to 60.4 ms. Both builds
+used six substeps per frame, three sweeps per substep and four PCG
+iterations per sweep. Timing differences between independently run
+cases can reflect other work on the host.
 
 Differentiating rod and cloth sweeps
 ------------------------------------

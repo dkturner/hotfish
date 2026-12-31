@@ -170,7 +170,8 @@ SurfaceIndex::SurfaceIndex(SurfaceTopology& s, Tensor& t, float rad, uint32_t ca
     auto& r = s.resources;
     leaves = {f ? std::bit_ceil(f) : 0, std::bit_ceil(e)};
     hierarchy = r.allocateBuffer(64ull * (leaves[0] + leaves[1]), storage);
-    auto words = 2ull + 3ull * n + (uint64_t(n) + e) * (1ull + cap);
+    // State, overflow flag, dirty-cell filter (256 words + fallback), anchors and dirty flags.
+    auto words = 259ull + 4ull * n + (uint64_t(n) + e) * (1ull + cap);
     capacity = words <= 8 * 1024 * 1024 ? cap : 0;
     cache = r.allocateBuffer(capacity ? words * 4 : 8, storage);
     uint64_t zero = 0;
@@ -196,7 +197,19 @@ Sequence SurfaceIndex::query(Mode mode, Tensor* updates, Tensor* previous, std::
         dist = region(isolatedDistances);
         anchor = region(isolatedReference);
     }
-    ComputeBinding output = mode == contactsMode ? bind(*blocks, writeOnly) : unused;
+    ComputeBinding output = unused;
+    if (mode == contactsMode) {
+        // Ten signed limbs plus nonfinite flags per scalar. Keep the scratch
+        // bounded for very large surfaces, as with the candidate cache.
+        const size_t bytes = 11ull * 9 * sizeof(uint32_t) * n;
+        if (bytes <= 32 * 1024 * 1024) {
+            mode = orderedContacts;
+            if (!contactSums) contactSums = r.allocateBuffer(bytes, storage);
+            output = bind(contactSums, writeOnly);
+        } else {
+            output = bind(*blocks, writeOnly);
+        }
+    }
     if (pairs) output = bind(pairs->count.region().buffer, rw);
     if (dat) {
         if (!fractions) fractions = r.allocateBuffer(n * 4ull, storage);
@@ -241,7 +254,9 @@ Sequence SurfaceIndex::query(Mode mode, Tensor* updates, Tensor* previous, std::
                basic ? 0u : mode,
                pairCount,
                dat ? dat->relaxation : 0.f};
-        dispatch(seq, pipeline, bindings, groups(count[0]) + groups(count[1]) + (pass == 0 ? groups(n) : 0), p,
+        // Eight lanes cooperate on a query. All other passes use one lane per item.
+        auto workgroups = [pass](uint32_t items) { return pass == 2 ? (items + 7) / 8 : groups(items); };
+        dispatch(seq, pipeline, bindings, workgroups(count[0]) + workgroups(count[1]) + (pass == 0 ? groups(n) : 0), p,
                  dat && !basic ? 84 : 80);
     };
     if (mode != commitOnly) {
@@ -267,6 +282,9 @@ Sequence SurfaceIndex::query(Mode mode, Tensor* updates, Tensor* previous, std::
         run(2, {vf ? n : 0, ee ? e : 0},
             {bind(state), unused, bind(hierarchy), output, {dist, rw}, unused, update, old, cached});
     }
+    if (mode == orderedContacts)
+        run(5, {9 * n, 0}, {unused, unused, unused, bind(contactSums), bind(*blocks, writeOnly),
+                             unused, unused, unused, unused});
     if (dat || mode == commitOnly) {
         if (dat)
             output.access = readOnly;
@@ -690,9 +708,12 @@ SDFCollection::SDFCollection(Device& d, std::vector<DistanceField> fields, uint3
     grids = buffer(d, meta);
     samples = buffer(d, values);
     auto flags = BufferUsageFlag::Shared | BufferUsageFlag::Storage;
+    // Up to 32 fields fit in a word per cell of the optional 16^3 broad phase.
+    const auto candidateBytes = region && meta.size() <= 32 ? 4096 * sizeof(uint32_t)
+                                                            : std::max<size_t>(4, 4 * meta.size());
     for (int i = 0; i < d.frameSlotCount(); i++) {
         slots.push_back({d.allocateBuffer(std::max<size_t>(4, 64 * meta.size() * (size_t(steps) + 1)), flags),
-                         d.allocateBuffer(std::max<size_t>(4, 4 * meta.size()), flags)});
+                         d.allocateBuffer(candidateBytes, flags)});
     }
 }
 
@@ -701,6 +722,13 @@ void SDFCollection::prepare(uint32_t slot, const Poses& poses, bool floorOnly) {
     if (poses.size() > size_t(maxSubsteps) + 1) throw Error("too many obstacle poses");
     std::vector<linalg::Mat4f> packed;
     std::set<uint32_t> candidates;
+    bool spatial = region && !floorOnly && fields.size() <= 32 && s.candidates->size() >= 4096 * sizeof(uint32_t);
+    if (spatial)
+        for (int j = 0; j < 3; ++j) {
+            float size = (*region)[1][j] - (*region)[0][j];
+            if (!(size > 0 && std::isfinite(size))) spatial = false;
+        }
+    Ids masks(spatial ? 4096 : 0);
     for (auto& joints : poses)
         for (uint32_t i = 0; i < fields.size(); i++) {
             auto& field = fields[i];
@@ -710,23 +738,43 @@ void SDFCollection::prepare(uint32_t slot, const Poses& poses, bool floorOnly) {
             bool overlaps = true;
             if (region) {
                 auto [c, e] = field.bounds();
+                Face lo{}, hi{};
                 for (int j = 0; j < 3; j++) {
                     float center = matrix[3][j], radius = 0;
                     for (int k = 0; k < 3; k++) {
                         center += matrix[k][j] * c[k];
                         radius += std::abs(matrix[k][j]) * e[k];
                     }
-                    if (center + radius < (*region)[0][j] || center - radius > (*region)[1][j]) overlaps = false;
+                    const float lower = (*region)[0][j], upper = (*region)[1][j];
+                    radius += 1e-5f * (1 + std::abs(center) + radius);
+                    if (center + radius < lower || center - radius > upper) {
+                        overlaps = false;
+                        break;
+                    }
+                    if (spatial) {
+                        auto cell = [&](float x) {
+                            return uint32_t(std::clamp((x - lower) / (upper - lower) * 16, 0.f, 15.f));
+                        };
+                        lo[j] = cell(center - radius);
+                        hi[j] = cell(center + radius);
+                    }
                 }
+                // Union over every prepared pose. The shader tests exact grid membership.
+                if (spatial && overlaps)
+                    for (auto z = lo[2]; z <= hi[2]; ++z)
+                        for (auto y = lo[1]; y <= hi[1]; ++y)
+                            for (auto x = lo[0]; x <= hi[0]; ++x)
+                                masks[x + 16 * y + 256 * z] |= 1u << i;
             }
-            if (overlaps) candidates.insert(i);
+            if (overlaps && !spatial) candidates.insert(i);
         }
     static_assert(sizeof(linalg::Mat4f) == 64);
     if (!packed.empty()) s.poses->setData(0, reinterpret_cast<const char*>(packed.data()), packed.size() * 64);
     Ids ids(candidates.begin(), candidates.end());
-    if (!ids.empty()) s.candidates->setData(ids.begin(), ids.end());
+    if (spatial) s.candidates->setData(masks.begin(), masks.end());
+    else if (!ids.empty()) s.candidates->setData(ids.begin(), ids.end());
     s.steps = poses.size();
-    s.count = ids.size();
+    s.count = spatial ? UINT32_MAX : uint32_t(ids.size());
     s.floorOnly = floorOnly;
 }
 
@@ -749,14 +797,28 @@ SurfaceProjection::SurfaceProjection(SDFCollection& c, const Triangles& faces, T
         neighbors[a].insert(Edge{b, b});
         neighbors[b].insert(Edge{a, a});
     }
-    Ids packed(n + 1);
+    // Canonical features let both endpoints (or all three triangle corners)
+    // reuse a single field evaluation. Keep the original per-vertex tie order.
+    std::map<Face, uint32_t> features;
+    Ids packed(n + 2);
     for (uint32_t i = 0; i < n; i++) {
         packed[i] = packed.size();
-        for (auto e : neighbors[i]) packed.insert(packed.end(), e.begin(), e.end());
+        for (auto [a, b] : neighbors[i]) {
+            Face feature{i, a, b};
+            if (a == b) feature = {std::min(i, a), std::max(i, a), UINT32_MAX};
+            else std::ranges::sort(feature);
+            auto it = features.try_emplace(feature, uint32_t(features.size())).first;
+            packed.insert(packed.end(), {it->second, a == b ? a : UINT32_MAX});
+        }
     }
     packed[n] = packed.size();
+    featureCount = features.size();
+    packed[n + 1] = featureCount;
+    packed.resize(packed[n] + 3ull * featureCount);
+    for (const auto& [feature, id] : features)
+        std::ranges::copy(feature, packed.begin() + packed[n] + 3ull * id);
     links = buffer(c.window, packed);
-    scratch = c.window.allocateBuffer(12ull * n, storage);
+    scratch = c.window.allocateBuffer(12ull * n + 36ull * featureCount, storage);
     pipeline = surfaceSdfPipeline(c.window);
 }
 
@@ -785,21 +847,24 @@ Sequence SurfaceProjection::stage(uint32_t slot, uint32_t step, float dt) const 
     if (!s.floorOnly && collection.region)
         for (int i = 0; i < 2; i++)
             for (int j = 0; j < 3; j++) push.bounds[4 * i + j] = (*collection.region)[i][j];
-    for (uint32_t i = 0; i < 4; i++) {
-        push.pass = i;
+    auto run = [&](uint32_t pass, uint32_t count) {
+        push.pass = pass;
         dispatch(seq, pipeline,
                  {{predicted.region(), readOnly},
-                  {positions.region(), !i      ? rw
-                                       : i % 2 ? writeOnly
-                                               : readOnly},
-                  {velocities.region(), rw},
+                  {positions.region(), pass >= 4 ? readOnly : !pass ? rw : pass % 2 ? writeOnly : readOnly},
+                  {velocities.region(), pass >= 4 ? readOnly : rw},
                   bind(collection.grids),
                   bind(collection.samples),
                   bind(s.poses),
                   bind(s.candidates),
                   bind(links),
-                  bind(scratch, i % 2 ? readOnly : writeOnly)},
-                 groups(n), push);
+                  bind(scratch, pass >= 4 || pass == 2 ? rw : pass ? readOnly : writeOnly)},
+                 groups(count), push);
+    };
+    run(0, n);
+    for (uint32_t i = 1; i < 4; ++i) {
+        if (featureCount) run(i + 4, featureCount);
+        run(i, n);
     }
     return seq;
 }

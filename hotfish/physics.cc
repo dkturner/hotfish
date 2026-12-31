@@ -1300,11 +1300,13 @@ tensor::Expr Model::fabricTangentProduct(DeformableBody body, tensor::Expr posit
 }
 
 tensor::Expr Model::fabricSolve(tensor::Expr positions, tensor::Expr previous, float dt, const VertexBlock& external,
-                                std::span<const uint32_t> mapping, uint32_t linearIterations) const {
+                                std::span<const uint32_t> mapping, uint32_t linearIterations,
+                                float relativeTolerance, std::optional<tensor::Expr> initial) const {
     checkPositive(dt, "fabric timestep");
     if (impl->fabric.panels.empty() || impl->fabric.panels.size() != impl->soft.size())
         throw std::invalid_argument("fabric_solve requires spline panels only");
-    return detail::fabricSolve(impl->fabric, positions, previous, dt, external, mapping, linearIterations);
+    return detail::fabricSolve(impl->fabric, positions, previous, dt, external, mapping, linearIterations,
+                               relativeTolerance, initial);
 }
 
 uint32_t Model::fabricPointCount(DeformableBody body) const {

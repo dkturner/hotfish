@@ -442,9 +442,12 @@ public:
                                                     tensor::Expr direction, float dt) const;
     /// Coupled Newton displacement for all spline panels. Supply physical inertia and contact blocks.
     /// Optional mapping gathers panel controls from shared rows of positions and previous.
+    /// initial is an optional (controls, 3) displacement estimate. A positive relativeTolerance
+    /// stops updates when the preconditioned residual norm reaches that fraction of its initial value.
     HOTFISH_PUBLIC tensor::Expr fabricSolve(tensor::Expr positions, tensor::Expr previous, float dt,
                                            const VertexBlock& external, std::span<const uint32_t> mapping = {},
-                                           uint32_t linearIterations = 4) const;
+                                           uint32_t linearIterations = 4, float relativeTolerance = 0,
+                                           std::optional<tensor::Expr> initial = {}) const;
     HOTFISH_PUBLIC uint32_t fabricPointCount(DeformableBody body) const;
     HOTFISH_PUBLIC FabricStrain fabricStrain(DeformableBody body, const tensor::Expr& positions) const;
     HOTFISH_PUBLIC tensor::Expr fabricEnergy(DeformableBody body, const tensor::Expr& positions) const;

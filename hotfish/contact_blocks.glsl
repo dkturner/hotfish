@@ -2,21 +2,87 @@
 // SPDX-License-Identifier: Apache-2.0
 
 
+const uint ORDERED_CONTACTS = 8u;
+
 // Fused response. Keep the displacement bounds independent of the force cutoff.
 bool considerContact(uvec4 ids, vec4 weights, vec3 delta, float squared) {
-    return params.boundsMode == 0u && squared < params.radius * params.radius;
+    return (params.boundsMode == 0u || params.boundsMode == ORDERED_CONTACTS) && squared < params.radius * params.radius;
 }
 
 void resetOutput(uint vertex) {
-    if (params.boundsMode == 0u) {
+    if (params.boundsMode == ORDERED_CONTACTS) {
+        for (uint i = 0u; i < 99u; ++i)
+            blocks.values[i * params.vertexCount + vertex] = 0u;
+    } else if (params.boundsMode == 0u) {
         for (uint i = 0u; i < 9u; ++i)
             blocks.values[9u * vertex + i] = 0u;
     }
 }
 
+// Accumulate float32 contributions as integers in units of 2^-149. Each
+// signed base-2^32 limb has a unique final value regardless of thread order.
+// Even a maximal finite float needs only 277 bits, leaving 42 carry bits.
+void addLimb(uint index, uint limb, uint bits) {
+    while (bits != 0u && limb < 10u) {
+        uint old = atomicAdd(blocks.values[limb * 9u * params.vertexCount + index], bits);
+        uint sum = old + bits;
+        // Carry only on signed overflow: equal input signs, different result sign.
+        if (((~(old ^ bits) & (old ^ sum)) >> 31u) == 0u) break;
+        bits = (old >> 31u) == 0u ? 1u : 0xffffffffu;
+        ++limb;
+    }
+}
+
+void addOrdered(uint index, float value) {
+    uint bits = floatBitsToUint(value);
+    uint exponent = (bits >> 23u) & 255u;
+    bool negative = (bits >> 31u) != 0u;
+    if (exponent == 255u) {
+        atomicOr(blocks.values[90u * params.vertexCount + index], isnan(value) ? 3u : negative ? 2u : 1u);
+        return;
+    }
+    uint mantissa = (bits & 0x7fffffu) | (exponent == 0u ? 0u : 0x800000u);
+    uint offset = max(1u, exponent) - 1u;
+    uint shift = offset % 32u;
+    uint low = mantissa << shift;
+    uint high = shift == 0u ? 0u : mantissa >> (32u - shift);
+    if (negative) {
+        high = 0u - high - uint(low != 0u);
+        low = 0u - low;
+    }
+    // The low limb is interpreted as signed, so compensate its sign bit.
+    addLimb(index, offset / 32u, low);
+    addLimb(index, offset / 32u + 1u, high + (low >> 31u));
+}
+
+float contactSum(uint index) {
+    uint special = blocks.values[90u * params.vertexCount + index];
+    if (special != 0u)
+        return uintBitsToFloat(special == 3u ? 0x7fc00000u : special == 2u ? 0xff800000u : 0x7f800000u);
+    float result = 0.0;
+    int exponent = -149;
+    for (int i = 0; i < 10; ++i) {
+        int digit = int(blocks.values[uint(i) * 9u * params.vertexCount + index]);
+        if (digit != 0) {
+            int next = 32 * i - 149;
+            result = float(digit) + ldexp(result, max(-64, exponent - next));
+            exponent = next;
+        }
+    }
+    // Keep ldexp in the normal exponent range even for subnormal inputs.
+    if (result == 0.0) return 0.0;
+    if (exponent > 127) return uintBitsToFloat(result < 0.0 ? 0xff800000u : 0x7f800000u);
+    if (exponent == -149) return ldexp(result * exp2(-23.0), -126);
+    return ldexp(result, exponent);
+}
+
 void atomicAddFloat(uint index, float value) {
     if (value == 0.0)
         return;
+    if (params.boundsMode == ORDERED_CONTACTS) {
+        addOrdered(index, value);
+        return;
+    }
     uint previous = atomicAdd(blocks.values[index], 0u);
     for (;;) {
         uint expected = previous;

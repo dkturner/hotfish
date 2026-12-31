@@ -22,21 +22,33 @@ auto split(std::map<size_t, State>& ranges, size_t offset) {
 class Barriers {
 public:
     void add(IBuffer& buffer, size_t offset, size_t size, BufferScope source, BufferScope destination) {
-        groups[{source.stages, destination.stages}].push_back({
+        VkBufferMemoryBarrier barrier{
             .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
             .srcAccessMask = source.access, .dstAccessMask = destination.access,
             .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
             .buffer = buffer.vkBuffer, .offset = offset, .size = size,
-        });
+        };
+        // The usual compute-to-compute dependency fits entirely on the stack.
+        if (source.stages == VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT &&
+            destination.stages == VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT && count < compute.size()) {
+            compute[count++] = barrier;
+        } else {
+            groups[{source.stages, destination.stages}].push_back(barrier);
+        }
     }
 
     void record(VkCommandBuffer command) const {
+        if (count)
+            vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 0, 0, nullptr, count, compute.data(), 0, nullptr);
         for (const auto& [stages, barriers] : groups)
             vkCmdPipelineBarrier(command, stages.first, stages.second, 0,
                                  0, nullptr, barriers.size(), barriers.data(), 0, nullptr);
     }
 
 private:
+    std::array<VkBufferMemoryBarrier, 8> compute;
+    uint32_t count = 0;
     std::map<std::pair<VkPipelineStageFlags, VkPipelineStageFlags>, std::vector<VkBufferMemoryBarrier>> groups;
 };
 
@@ -56,7 +68,9 @@ void applyAccess(Barriers& barriers, IBuffer& buffer, size_t offset, size_t size
             const auto visibility = source.access ? access.reads | access.writes : 0;
             barriers.add(buffer, offset, size, source, {access.stages, visibility});
         }
-        state = {.writer = {access.stages, access.writes}};
+        state.writer = {access.stages, access.writes};
+        state.readers.clear();
+        state.hostVisible = false;
         return;
     }
 
@@ -82,7 +96,36 @@ void mergeRanges(BufferAccessRanges& ranges) {
 } // namespace
 
 void ResourceAccessTracker::record(VkCommandBuffer command, std::span<const BufferAccess> accesses) {
-    // Combine aliases within one operation before comparing them to earlier operations.
+    // Most tensor kernels bind a handful of disjoint ranges. Avoid allocating
+    // a second interval map for them. Overlapping aliases must still be combined
+    // into a single access before consulting submission history.
+    bool disjoint = accesses.size() <= 16;
+    for (size_t i = 0; disjoint && i < accesses.size(); ++i) {
+        const auto& a = accesses[i];
+        for (const auto& b : accesses.first(i)) {
+            if (a.buffer == b.buffer && a.offset < b.offset + b.size && b.offset < a.offset + a.size) {
+                disjoint = false;
+                break;
+            }
+        }
+    }
+    // Keep speculative changes local until the queue accepts the submission.
+    Barriers barriers;
+    auto apply = [&](IBuffer* buffer, size_t offset, size_t end, Access access) {
+        auto& history = buffers.try_emplace(buffer, buffer->submittedAccess).first->second;
+        const auto stop = split(history, end);
+        for (auto span = split(history, offset); span != stop; ++span)
+            applyAccess(barriers, *buffer, span->first, std::next(span)->first - span->first,
+                        span->second, access);
+        mergeRanges(history);
+    };
+    if (disjoint) {
+        for (const auto& a : accesses)
+            if (a.size) apply(a.buffer, a.offset, a.offset + a.size, {a.stages, a.reads, a.writes});
+        barriers.record(command);
+        return;
+    }
+
     std::map<IBuffer*, std::map<size_t, Access>> operation;
     for (const auto& access : accesses) {
         if (!access.size)
@@ -96,20 +139,11 @@ void ResourceAccessTracker::record(VkCommandBuffer command, std::span<const Buff
         }
     }
 
-    Barriers barriers;
     for (const auto& [buffer, ranges] : operation) {
-        // Keep speculative changes local until the queue accepts the submission.
-        auto& history = buffers.try_emplace(buffer, buffer->submittedAccess).first->second;
         for (auto it = ranges.begin(); it != ranges.end(); ++it) {
             const auto& [offset, access] = *it;
-            if (!access.stages)
-                continue;
-            const auto stop = split(history, std::next(it)->first);
-            for (auto span = split(history, offset); span != stop; ++span)
-                applyAccess(barriers, *buffer, span->first, std::next(span)->first - span->first,
-                            span->second, access);
+            if (access.stages) apply(buffer, offset, std::next(it)->first, access);
         }
-        mergeRanges(history);
     }
     barriers.record(command);
 }

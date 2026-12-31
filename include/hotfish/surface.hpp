@@ -72,6 +72,7 @@ public:
 
 private:
     // Shared scratch is overwritten by each query, like the hierarchy and cache.
+    Buffer* contactSums = nullptr;
     Buffer *fractions = nullptr, *isolatedDistances = nullptr, *isolatedReference = nullptr;
     ComputePipeline *proximity = nullptr, *emitPairs = nullptr, *truncatePipeline = nullptr, *adjoint = nullptr;
     // Values shared with the proximity and DAT shaders.
@@ -83,7 +84,8 @@ private:
         ogcMode,
         planarDAT,
         isotropicDAT,
-        commitOnly
+        commitOnly,
+        orderedContacts
     };
     tensor::Sequence query(Mode mode, tensor::Tensor* updates = nullptr, tensor::Tensor* previous = nullptr,
                            std::array<float, 4> law = {}, ContactPairs* pairs = nullptr, bool vf = true, bool ee = true,
@@ -158,6 +160,7 @@ public:
 class SurfaceProjection {
     tensor::TensorView positions, velocities, predicted;
     Buffer *links, *scratch;
+    uint32_t featureCount;
     ComputePipeline* pipeline;
 
 public:

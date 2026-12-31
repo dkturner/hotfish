@@ -15,6 +15,11 @@ GPU work on the same device uses the declared buffer accesses to resolve
 dependencies automatically. `record()` closes the active render pass and
 records compute inside the frame. A `Sequence` runs multiple programs in order.
 
+Recording the same bound multi-dispatch sequence repeatedly with the
+same repetition count in a frame reuses its prepared Vulkan descriptors.
+Inputs are read on each execution. Appending a stage creates a new plan
+and leaves earlier recordings intact. Each frame owns its descriptor sets.
+
 Elements are uint8, int32, uint32, float16, bfloat16, or float32. Use
 `cast()` to combine operands of different integer types or to mix
 integers and floats. Besides arithmetic, programs support `exp()`,

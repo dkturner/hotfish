@@ -2278,6 +2278,7 @@ public:
     /// @brief Get the value of a vertex attribute
     /// @tparam T Type of the attribute
     /// @param name Name of the attribute
+    /// @param raw If true, interpolate the attribute without applying the automatic object-to-world transform.
     /// @return A pointer to an output providing the attribute value
     template <typename T>
     inline OutputRef<T> vertexAttr(std::string_view name, bool raw = false) {

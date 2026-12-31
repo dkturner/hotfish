@@ -105,6 +105,8 @@ struct ComputeBatch {
     uint32_t repetitions = 1;
     // For a bound sequence, the first command with the same pipeline and ordered buffer regions.
     std::span<const size_t> descriptorSources{};
+    // A bound sequence replaces this identity whenever its flattened commands change.
+    std::shared_ptr<const std::byte> plan{};
 };
 
 class HOTFISH_LOCAL TransientDescriptorPools {
