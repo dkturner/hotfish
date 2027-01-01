@@ -13,8 +13,17 @@
 #define VMA_IMPLEMENTATION
 #include "common.hpp"
 #include <hotfish/scenegraph.hpp>
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ == 15
+// GCC 15.2 at -O2 and -O3 leaves rows after the first uninitialized in
+// stb's flat RGBE decode loop. See the 4x2 HDR probe in postprocessing.py.
+#pragma GCC push_options
+#pragma GCC optimize("no-expensive-optimizations")
+#endif
 #define STB_IMAGE_IMPLEMENTATION
 #include <stb_image.h>
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ == 15
+#pragma GCC pop_options
+#endif
 
 #if !defined(NDEBUG) && defined(HOTFISH_TRACE)
 static thread_local int hf__trace_indent = 0;

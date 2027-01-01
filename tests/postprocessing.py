@@ -393,6 +393,12 @@ def check(device):
         light = scene.add_light(direction=(0, 0, -1))
         target = Target(device, scene, [mesh, light])
         both = target.capture()
+        # Short Radiance scanlines use the flat RGBE decoder. Compare the
+        # entire image with the equivalent linear panorama, including the sky.
+        scene.environment = pyscene.Environment.from_rgb(4, 2, [4., 1., .5]*8, resolution=16)
+        reference = Target(device, scene, [mesh, light]).capture()
+        if max(abs(a-b) for a, b in zip(both, reference)) > .002:
+            raise AssertionError("Decoded HDR environment disagrees with its linear RGB reference")
         target.graph.environment_settings = pyscene.EnvironmentSettings(intensity=0)
         direct_only = target.capture()
         center = SIZE*SIZE//2 + SIZE//2

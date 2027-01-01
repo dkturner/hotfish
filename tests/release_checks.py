@@ -119,6 +119,9 @@ def check_installed_wheel(expected_version):
     for codec in ("minih264", "minimp4"):
         if not (installed_package / "licenses" / f"{codec}-LICENSE.txt").is_file():
             raise RuntimeError(f"Missing {codec} license from installed wheel")
+    notices = installed_package / "licenses" / "THIRD_PARTY_LICENSES.txt"
+    if notices.read_text(encoding="utf-8") != (ROOT / notices.name).read_text(encoding="utf-8"):
+        raise RuntimeError("Installed third-party notices are out of date")
     print(f"Checking installed Hotfish {installed.version} at {module}")
     return installed_package
 
@@ -162,21 +165,35 @@ def check_physics(case, cuda, adapter, *, isolated, timeout=DEFAULT_CHECK_TIMEOU
                      cwd=work, env=env, isolated=isolated, timeout=timeout)
 
 
+def check_ppm(path, width, height):
+    magic, size, depth, rgb = path.read_bytes().split(b"\n", 3)
+    if ((magic, size, depth) != (b"P6", f"{width} {height}".encode(), b"255")
+            or len(rgb) != width * height * 3 or rgb == rgb[:3] * (width * height)):
+        raise RuntimeError(f"Invalid or uniform render in {path.name}")
+
+
 def check_samples(adapter, *, isolated, require_separate_queue=False, timeout=DEFAULT_CHECK_TIMEOUT):
-    """Run each new download with only its packaged assets and the selected Hotfish build."""
+    """Run downloads with only their packaged assets and the selected Hotfish build."""
     env = headless_validation_env()
     queue_args = ["--require-separate-queue"] if require_separate_queue else []
     with TemporaryDirectory(prefix="hotfish-samples-") as directory:
-        for name, args in (
-            ("background_loading", ["--headless", "--workers", 4, "--loads", 24, *queue_args]),
-            ("jelly_cube", ["--check", "--frames", 30]),
-            ("spline_cloth", ["--skirt", "--check", "--frames", 8]),
-        ):
-            work = Path(directory) / name
-            with ZipFile(ROOT / "doc" / "tutorial" / f"hotfish-{name.replace('_', '-')}.zip") as archive:
-                archive.extractall(work)
+        def run(name, *args, bundle=None):
+            bundle = bundle or name.replace("_", "-")
+            work = Path(directory) / bundle
+            if not work.exists():
+                with ZipFile(ROOT / "doc" / "tutorial" / f"hotfish-{bundle}.zip") as archive:
+                    archive.extractall(work)
             check_python(f"downloadable {name}", work / f"{name}.py", *args, "--adapter", adapter,
                          cwd=work, env=env, isolated=isolated, timeout=timeout)
+
+        run("background_loading", "--headless", "--workers", 4, "--loads", 24, *queue_args)
+        run("jelly_cube", "--check", "--frames", 30)
+        run("spline_cloth", "--skirt", "--check", "--frames", 8)
+        run("inverse_fabric", "--validation", bundle="spline-cloth")
+        run("cloth_belt", "--headless", "--validation", "--frames", 3)
+        gallery = Path(directory) / "gallery.ppm"
+        run("fragment_materials", "--validation", "--output", gallery)
+        check_ppm(gallery, 960, 640)
 
 
 def check_wheel(expected_version, cuda, adapter, *, headless=False, binding_timeout=DEFAULT_CHECK_TIMEOUT,
@@ -191,12 +208,25 @@ def check_wheel(expected_version, cuda, adapter, *, headless=False, binding_time
         check_python("headless Python bindings", bindings, samples, "--release", cwd=work, reject_skips=False,
                      timeout=binding_timeout)
         env = headless_validation_env()
+        check_python("B-spline FEM, contacts and belted poncho", ROOT / "tests" / "splines.py",
+                     cwd=work, env=env, timeout=physics_timeout)
+        check_python("Blender tangent-space materials", ROOT / "tests" / "blender_materials.py",
+                     cwd=work, env=env, timeout=binding_timeout)
+        check_python("glTF tangent-space materials", samples / "gltf_materials.py", "--validation",
+                     cwd=work, env=env, timeout=binding_timeout)
+        check_python("ShaderGraph PBR modifiers", ROOT / "tests" / "fragment_graph.py",
+                     cwd=work, env=env, timeout=binding_timeout)
+        check_python("cutout shadows in both lighting modes", samples / "shadows.py", "--check", "--validation",
+                     cwd=work, env=env, timeout=binding_timeout)
         check_python("cascades and SSAO", ROOT / "tests" / "shadow_quality.py", cwd=work, env=env, timeout=binding_timeout)
         check_python("GPU visibility", ROOT / "tests" / "visibility.py", cwd=work, env=env, timeout=binding_timeout)
         check_python("indirect visibility draws", samples / "visibility.py", "--validation", cwd=work, env=env,
                      timeout=binding_timeout)
         check_python("storage images", samples / "image_operations.py", cwd=work, env=env, timeout=binding_timeout)
-        check_python("temporal deformation", ROOT / "tests" / "postprocessing.py", cwd=work, env=env, timeout=binding_timeout)
+        check_python("HDR lighting and roughness", samples / "hdr_environment.py", "--check", "--validation",
+                     cwd=work, env=env, timeout=binding_timeout)
+        check_python("HDR import, postprocessing and temporal deformation", ROOT / "tests" / "postprocessing.py",
+                     cwd=work, env=env, timeout=binding_timeout)
         check_python("sensor attachments", ROOT / "tests" / "sensors.py", cwd=work, env=env, timeout=binding_timeout)
         check_python("sensor tensor program", samples / "sensors.py", "--validation", "--samples", 4,
                      cwd=work, env=env, timeout=binding_timeout)
@@ -210,11 +240,18 @@ def check_wheel(expected_version, cuda, adapter, *, headless=False, binding_time
         image = work / "ray.ppm"
         check_python("software ray queries", samples / "ray_query.py", "--software", "--output", image,
                      cwd=work, env=env, timeout=physics_timeout)
-        magic, size, depth, rgb = image.read_bytes().split(b"\n", 3)
-        if (magic, size, depth) != (b"P6", b"960 540", b"255") or len(rgb) != 960 * 540 * 3 or rgb == rgb[:3] * (960 * 540):
-            raise RuntimeError("Invalid or uniform ray query render")
+        check_ppm(image, 960, 540)
         if not headless:
             check_python("windowed Python bindings", bindings, samples, "--vulkan", cwd=work)
+            if sys.platform == "linux":
+                # The input driver starts a second interpreter on its own Xvfb display.
+                input_env = dict(env, PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1")
+                input_env.pop("PYTHONPATH", None)
+                check_python("Canvas grapheme editing and native input", ROOT / "tests" / "window_input.py",
+                             "--xvfb", cwd=work, env=input_env, timeout=binding_timeout)
+            for mode, flags in (("per-light", []), ("deferred", ["--deferred"])):
+                check_python(f"windowed shadows ({mode})", samples / "shadows.py", "--frames", 3,
+                             "--validation", *flags, cwd=work, timeout=binding_timeout)
             with ZipFile(ROOT / "doc" / "tutorial" / "hotfish-showcase.zip") as archive:
                 archive.extractall(work / "showcase")
             showcase = work / "showcase" / "showcase.py"
@@ -233,7 +270,7 @@ def main():
     version.add_argument("--tag")
     ctest = commands.add_parser("ctest", help="Run a configured CTest suite and reject skipped tests")
     ctest.add_argument("build_dir", type=Path)
-    samples = commands.add_parser("samples", help="Test the background loading and jelly cube downloads headlessly")
+    samples = commands.add_parser("samples", help="Test downloadable loading, physics and material samples headlessly")
     samples.add_argument("--adapter", default="", help="Vulkan adapter UUID")
     samples.add_argument("--require-separate-queue", action="store_true",
                          help="Require a second Vulkan queue for background uploads")
@@ -241,9 +278,9 @@ def main():
     wheel.add_argument("--version", required=True, help="Expected version from the version command")
     wheel.add_argument("--headless", action="store_true", help="Run the binding and physics checks without a window")
     wheel.add_argument("--binding-timeout", type=int, default=1200,
-                       help="Time limit in seconds for the headless Python binding suite")
+                       help="Time limit in seconds per binding or rendering check")
     wheel.add_argument("--physics-timeout", type=int, default=600,
-                       help="Time limit in seconds for the forward physics check")
+                       help="Time limit in seconds per physics or downloadable sample check")
     wheel.add_argument("--cuda", action="store_true", help="Also run the PyTorch CUDA and neural field checks")
     wheel.add_argument("--adapter", default="", help="Vulkan adapter UUID for sample, physics and CUDA checks")
     cuda = commands.add_parser("cuda", help="Run the headless CUDA release tests against the active Hotfish build")

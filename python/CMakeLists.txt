@@ -178,8 +178,8 @@ if(HOTFISH_BUILD_TESTS AND BUILD_TESTING)
     set_tests_properties(fragment_graph_tests image_operations_tests visibility_tests visibility_sample_tests sensor_tests sensor_sample_tests video_tests indirect_draw_tests render_profile_tests blender_material_tests gltf_material_tests shadow_tests shadow_quality_tests hdr_environment_tests postprocessing_tests
         PROPERTIES SKIP_RETURN_CODE 77
         FAIL_REGULAR_EXPRESSION "Validation Error|VUID|SYNC-HAZARD")
-    add_test(NAME sample_download_tests COMMAND ${CMAKE_COMMAND} -E env "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}"
-        ${Python3_EXECUTABLE} "${PROJECT_SOURCE_DIR}/tests/release_checks.py" samples)
+    add_test(NAME sample_download_tests COMMAND ${Python3_EXECUTABLE} "${PROJECT_SOURCE_DIR}/tests/release_checks.py" samples)
+    set_tests_properties(sample_download_tests PROPERTIES ENVIRONMENT_MODIFICATION "PYTHONPATH=path_list_prepend:${CMAKE_CURRENT_BINARY_DIR}")
     # Native selection and drag tests need an isolated display for synthetic input.
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND GLFW_BUILD_X11)
         find_program(HOTFISH_XVFB_RUN xvfb-run)

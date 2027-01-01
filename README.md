@@ -297,9 +297,11 @@ To build one platform, open its workflow in GitHub Actions, select **Run workflo
 
 Pushing a `v*` tag or publishing a GitHub Release for one starts all three workflows independently. Doing both starts two sets of builds. Each workflow reads the CMake package version and verifies that a release tag matches it before starting its build matrix.
 
-Each platform checks the installed wheel's stub exports against the native modules and runs Pyright on the stubs and a small client using the public API. The Linux workflow also runs headless and windowed tests, including render-to-tensor and the downloaded showcase. It builds a separate C++ consumer against the packaged SDK and checks a Vulkan tensor dispatch, a software ray scene and a recorded physics step.
+Each platform checks the installed wheel's license notices and stub exports, then runs Pyright on the stubs and a small client. The headless tests cover B-spline elements, garment contact, Blender and glTF tangent-space shading, ShaderGraph modifiers and shadow pixels in both lighting modes. Windowed runs also open the shadows sample in each mode, test render-to-tensor and run the downloadable showcase.
 
-To repeat the checks on Linux, use an existing CMake build with tests and samples enabled, an installed wheel in a clean virtual environment, and Vulkan validation layers. Install `packaging` in the Python environment used for the version command. `--tag` can verify an intended release tag before pushing it.
+The Linux workflow builds a separate [C++ consumer](tests/sdk_consumer) against the packaged SDK. It compiles a layered PBR shader, checks sensor tensors, samples a spline panel with fixed and weighted pins, dispatches an energy derivative, builds a software ray scene and records a physics step.
+
+To repeat the checks on Linux, use an existing CMake build with tests and samples enabled, an installed wheel in a clean virtual environment, and Vulkan validation layers. The Canvas grapheme editing and drag tests run on a dedicated virtual display and require `xvfb`, `xauth`, `x11-utils` and `libxtst6` on Ubuntu. Install `packaging` in the Python environment used for the version command. `--tag` can verify an intended release tag before pushing it.
 
 ```sh
 python doc/package_examples.py --check
@@ -310,7 +312,7 @@ path/to/venv/bin/python -m pip install -r tests/requirements-wheel.txt
 xvfb-run -a path/to/venv/bin/python -I -B tests/release_checks.py wheel --version "$version"
 ```
 
-CTest and the wheel checks run the jelly cube and background loading demos from their ZIPs. To test those downloads alone against a source build, run the command below. Add `--require-separate-queue` to verify uploads use a second Vulkan queue on hardware that supports it. Use `--adapter UUID` to select a device.
+CTest and the wheel checks extract the sample ZIPs into temporary directories. They run background loading, the jelly cube, the spline skirt, inverse fabric identification, the belted poncho and the fragment material gallery. The poncho run checks startup and contact data over three frames. Use [the poncho benchmark](samples/benchmark_poncho.py) for a longer walk. To test just the downloads against a source build, run the command below. Add `--require-separate-queue` to verify uploads use a second Vulkan queue on hardware that supports it. Use `--adapter UUID` to select a device.
 
 ```sh
 PYTHONPATH="$PWD/build/python" python tests/release_checks.py samples

@@ -547,8 +547,8 @@ def scene_graph(device, outfit, target=None):
     return renderer, walk, update, [renderer.drawable(i) for i in (background, person, cloth, rope)]
 
 
-def headless(frames):
-    device = direct.Device(graphics=True)
+def headless(frames, adapter="", validation=False):
+    device = direct.Device(graphics=True, adapter=adapter, validation=validation)
     outfit = Outfit(device)
     renderer, walk, _, _ = scene_graph(device, outfit, device.allocate_image(64, 64))
     sample = walk.fixed_step_sampler(DT)
@@ -597,15 +597,18 @@ def headless(frames):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--headless", action="store_true", help="Report contact and belt motion without a window")
+    parser.add_argument("--adapter", default="", help="Vulkan adapter UUID")
+    parser.add_argument("--validation", action="store_true", help="Enable Vulkan validation")
     parser.add_argument("--frames", type=int, help="Run at 60 Hz for a fixed number of frames")
     args = parser.parse_args()
     if args.frames is not None and args.frames < 1:
         parser.error("expected a positive frame count")
     if args.headless:
-        headless(args.frames or 150)
+        headless(args.frames or 150, args.adapter, args.validation)
         return
 
-    window = direct.Window(title="Hotfish · Poncho and rope belt", width=1000, height=850)
+    flags = {"flags": direct.WindowCreateFlags.ENABLE_VALIDATION} if args.validation else {}
+    window = direct.Window(title="Hotfish · Poncho and rope belt", width=1000, height=850, adapter=args.adapter, **flags)
     outfit = Outfit(window)
     renderer, walk, update, nodes = scene_graph(window, outfit)
     orbit = pyscene.OrbitControl(renderer, dist(EYE, TARGET))

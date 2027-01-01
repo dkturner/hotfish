@@ -79,6 +79,7 @@ def gallery(scene):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--adapter", default="", help="Vulkan adapter UUID")
     parser.add_argument("--validation", action="store_true")
     args = parser.parse_args()
     width, height = 960, 640
@@ -89,13 +90,13 @@ def main():
     scene.post_processing = pyscene.PostProcessing(samples=4)
     model = gallery(scene)
     if args.output:
-        device = direct.Device(graphics=True, validation=args.validation)
+        device = direct.Device(graphics=True, validation=args.validation, adapter=args.adapter)
         group = device.add_resource_group()
         target = group.allocate_image(width, height, direct.ImageFormat.RGBA_FLOAT32)
         graph, draw = scene.create_drawables(group, [model], group.add_render_pass(target))
     else:
         flags = {"flags": direct.WindowCreateFlags.ENABLE_VALIDATION} if args.validation else {}
-        device = direct.Window(title="Hotfish | Fragment materials", width=width, height=height, **flags)
+        device = direct.Window(title="Hotfish | Fragment materials", width=width, height=height, adapter=args.adapter, **flags)
         group = device.add_resource_group()
         graph, draw = scene.create_drawables(group, [model])
     graph.camera((0, -2.95, 0), (0, 0, 0), (0, 0, 1))

@@ -42,10 +42,11 @@ if __name__ == "__main__":
     parser.add_argument("--extension", type=float, default=.1, help="Grip displacement in metres")
     parser.add_argument("--load", type=float, default=27.72, help="Force in newtons")
     parser.add_argument("--adapter", default="")
+    parser.add_argument("--validation", action="store_true", help="Enable Vulkan validation")
     args = parser.parse_args()
     if args.extension <= 0 or args.load <= 0:
         parser.error("expected a positive tensile load and grip displacement")
-    k = fit(direct.Device(adapter=args.adapter), args.extension, args.load)
+    k = fit(direct.Device(adapter=args.adapter, validation=args.validation), args.extension, args.load)
     print(f"Fitted warp stiffness {k:.2f} N/m")
     stretch = 1 + args.extension
     if not isclose(.2 * k * stretch * .5 * (stretch**2 - 1), args.load, rel_tol=.0001):

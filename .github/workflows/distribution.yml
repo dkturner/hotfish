@@ -47,7 +47,7 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: Install build and Vulkan runtime dependencies
-        run: bash .github/install-build-deps.sh mesa-vulkan-drivers vulkan-validationlayers patchelf xvfb xauth
+        run: bash .github/install-build-deps.sh mesa-vulkan-drivers vulkan-validationlayers patchelf xvfb xauth x11-utils libxtst6
       - name: Prepare CUDA runtime for Linux distribution builds
         run: |
           cd "$RUNNER_TEMP"
