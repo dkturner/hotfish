@@ -19,19 +19,26 @@ def uri(kind, data):
     return "data:" + kind + ";base64," + base64.b64encode(data).decode("ascii")
 
 
-def texture(pixels):
-    """Encode a single RGBA row as a glTF PNG."""
+def texture(pixels, width=None):
+    """Encode row-major RGBA pixels as a glTF PNG, defaulting to one row."""
     def chunk(tag, body):
         return struct.pack(">I", len(body)) + tag + body + struct.pack(">I", zlib.crc32(tag + body))
 
-    header = struct.pack(">2I5B", len(pixels), 1, 8, 6, 0, 0, 0)
-    scanline = b"\0" + b"".join(bytes(pixel) for pixel in pixels)
-    data = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(scanline)) + chunk(b"IEND", b"")
+    width = len(pixels) if width is None else width
+    if width <= 0 or not pixels or len(pixels) % width:
+        raise ValueError("expected complete rows of pixels")
+    header = struct.pack(">2I5B", width, len(pixels)//width, 8, 6, 0, 0, 0)
+    rows = bytearray()
+    for i in range(0, len(pixels), width):
+        rows.append(0)  # PNG filter type None
+        for pixel in pixels[i:i+width]:
+            rows.extend(pixel)
+    data = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
     return {"uri": uri("image/png", data)}
 
 
 def import_panel(scene, material, images=(), tangent=None, mirror=False, reverse=False, normals=True, tint=None,
-                 reflected=False, skinned=False):
+                 reflected=False, skinned=False, texture_width=None):
     # The two strips meet at x = 0. The right strip can have mirrored UVs.
     data = bytearray()
     views, accessors = [], []
@@ -73,7 +80,7 @@ def import_panel(scene, material, images=(), tangent=None, mirror=False, reverse
     document = {
         "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
         "nodes": [{"mesh": 0}], "meshes": [{"primitives": [primitive]}],
-        "materials": [material], "images": [texture(row) for row in images],
+        "materials": [material], "images": [texture(pixels, texture_width) for pixels in images],
         "textures": [{"source": i} for i in range(len(images))],
         "bufferViews": views, "accessors": accessors,
         "buffers": [{"uri": uri("application/octet-stream", data), "byteLength": len(data)}],

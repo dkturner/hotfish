@@ -164,7 +164,7 @@ if(HOTFISH_BUILD_TESTS AND BUILD_TESTING)
     add_test(NAME shadow_quality_tests COMMAND ${CMAKE_COMMAND} -E env "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}"
         ${Python3_EXECUTABLE} -X faulthandler "${PROJECT_SOURCE_DIR}/tests/shadow_quality.py")
     add_test(NAME shadow_tests COMMAND ${CMAKE_COMMAND} -E env "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}"
-        ${Python3_EXECUTABLE} -X faulthandler "${PROJECT_SOURCE_DIR}/samples/shadows.py" --validation)
+        ${Python3_EXECUTABLE} -X faulthandler "${PROJECT_SOURCE_DIR}/samples/shadows.py" --check --validation)
     add_test(NAME hdr_environment_tests COMMAND ${CMAKE_COMMAND} -E env "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}"
         ${Python3_EXECUTABLE} -X faulthandler "${PROJECT_SOURCE_DIR}/samples/hdr_environment.py" --check --validation)
     add_test(NAME postprocessing_tests COMMAND ${CMAKE_COMMAND} -E env "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}"
@@ -188,6 +188,10 @@ if(HOTFISH_BUILD_TESTS AND BUILD_TESTING)
         find_program(HOTFISH_XWININFO xwininfo)
         find_library(HOTFISH_XTST NAMES Xtst libXtst.so.6)
         if(HOTFISH_XVFB_RUN AND HOTFISH_XVFB AND HOTFISH_XAUTH)
+            add_test(NAME shadow_window_tests COMMAND ${CMAKE_COMMAND} -E env "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}"
+                ${HOTFISH_XVFB_RUN} -a ${Python3_EXECUTABLE} -X faulthandler "${PROJECT_SOURCE_DIR}/samples/shadows.py" --validation --frames 3)
+            set_tests_properties(shadow_window_tests PROPERTIES TIMEOUT 90
+                FAIL_REGULAR_EXPRESSION "Validation Error|VUID|SYNC-HAZARD")
             add_test(NAME window_video_tests COMMAND ${CMAKE_COMMAND} -E env "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}"
                 ${HOTFISH_XVFB_RUN} -a ${Python3_EXECUTABLE} -X faulthandler "${PROJECT_SOURCE_DIR}/tests/video.py" --window)
             set_tests_properties(window_video_tests PROPERTIES TIMEOUT 45

@@ -445,9 +445,15 @@ frames. Set a positive strength at graph construction to allocate the
 camera depth pass, then toggle it independently of shadow maps, even in
 `ShadowMode.NONE`. Changing resolution or cascade count requires a new graph.
 
+Run ``python samples/shadows.py`` to see a moving cutout cast a patterned shadow
+across a rippling sheet. Drag with the middle mouse button to orbit and scroll
+to zoom. Press **Space** to pause the animation, **S** to toggle shadows and
+**F** to switch between hard and filtered shadows. Add ``--deferred`` to use
+deferred lighting.
+
 Run ``python tests/shadow_quality.py`` from the source tree to check moving
 cameras, cascade transitions, batched views and the lighting terms affected
-by SSAO. Run ``python samples/shadows.py --validation`` for a headless comparison
+by SSAO. Run ``python samples/shadows.py --check --validation`` for a headless comparison
 of a skinned cutout and a moving tensor-driven sheet in both lighting modes.
 Run ``python samples/spline_cloth.py`` for the interactive curtain, or add
 ``--skirt`` to see a garment casting a shadow as it moves.
