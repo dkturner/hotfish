@@ -4,6 +4,7 @@
 #include <hotfish/canvas.hpp>
 #include <hotfish/dynstruct.hpp>
 
+#include "../hotfish/canvas_graphemes.hpp"
 #include "../hotfish/canvas_grid.hpp"
 #include "../hotfish/canvas_markdown.hpp"
 #include "../hotfish/canvas_plot.hpp"
@@ -614,7 +615,51 @@ int main(int argc, char** argv) {
         expect(toFloat(property(property(root, "user"), "volume")) == 0.25);
     };
 
-    "replaces selections in Unicode scalar units and clamps after external changes"_test = [] {
+    "Canvas stops at extended grapheme boundaries in both directions"_test = [] {
+        hotfish::canvas::detail::Graphemes stops;
+        stops.reset(U"");
+        expect(stops.next(0) == 0_u && stops.previous(0) == 0_u);
+        for (std::u32string_view cluster : {U"e\u0301", U"👩🏾\u200d💻", U"🏳️\u200d🌈", U"1\ufe0f\u20e3",
+                                            U"🇦🇺", U"\r\n", U"\u1100\u1161\u11a8", U"\u0915\u094d\u0937"}) {
+            const auto text = U"a" + std::u32string(cluster) + U"z";
+            stops.reset(text);
+            const auto end = 1 + cluster.size();
+            expect(stops.next(1) == end && stops.previous(end) == 1_u);
+            for (size_t i = 2; i < end; ++i) expect(stops.snap(i) == end);
+        }
+        stops.reset(U"🇦🇺🇳🇿🇫");
+        expect(stops.next(0) == 2_u && stops.next(2) == 4_u && stops.next(4) == 5_u);
+        stops.reset(U"a\u200db\n\u0301");
+        expect(stops.next(0) == 2_u && stops.next(3) == 4_u);
+    };
+
+    "hit testing and vertical movement ignore columns inside a cluster"_test = [] {
+        hotfish::canvas::detail::Graphemes stops;
+        stops.reset(U"x\n👩🏾\u200d💻!");
+        const std::array row{0.f, 10.f, 20.f, 30.f, 40.f, 50.f};
+        expect(stops.nearest(row, 2, 18) == 2_u);
+        expect(stops.nearest(row, 2, 22) == 6_u);
+        expect(stops.nearest(row, 2, 49) == 7_u);
+    };
+
+    "the caret blinks every half second and restarts after movement or editing"_test = [] {
+        using namespace std::chrono_literals;
+        hotfish::canvas::detail::TextEditor editor;
+        editor.move(0);
+        const auto start = editor.blinkStart;
+        expect(editor.caretVisible(start + 499ms));
+        expect(!editor.caretVisible(start + 500ms));
+        expect(editor.caretVisible(start + 1s));
+        editor.blinkStart = start - 500ms;
+        editor.move(1);
+        expect(editor.caretVisible(start));
+        editor.blinkStart = start - 500ms;
+        std::u32string text = U"a";
+        editor.replace(text, U"b");
+        expect(editor.caretVisible(start));
+    };
+
+    "replaces Unicode selections and clamps after external changes"_test = [] {
         hotfish::canvas::detail::TextEditor editor;
         std::u32string text = U"aé😀z";
         editor.move(3);

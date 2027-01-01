@@ -105,7 +105,11 @@ These two icons share one uploaded texture. Each icon contributes its selected s
 | `<checkbox>` | The body is the caption. `checked` accepts `true`, `false` (default), or a writable Boolean binding. `disabled` has the same values as on a button. When toggled, the control updates `checked` before calling the optional `onchange="${handler}"` with the new Boolean. |
 | `<slider>` | `value` is a number from 0 to 1 (default `0`) or a writable numeric binding. `orientation` is `horizontal` (default, increasing rightward) or `vertical` (increasing upward). A user adjustment updates the value before calling the optional `onchange="${handler}"` with the new float. |
 
-For example, these controls all operate on the same Markdown document. The button toggles bold at the selection or caret. The checkbox controls whether the textarea displays the formatting marks.
+Both editors use Unicode 17 extended grapheme clusters. Left and Right, Shift-selection, mouse selection, Backspace and Delete keep combining accents, flags and joined emoji intact. Text areas wrap between clusters. With Markdown marks hidden, selection and copying operate on the displayed text.
+
+The focused caret blinks every half second. Moving the caret or editing text makes it visible immediately. Keep calling `CanvasRenderer::update` and drawing frames while idle to animate the caret.
+
+These controls all operate on the same Markdown document. The button toggles bold at the selection or caret. The checkbox controls whether the textarea displays the formatting marks.
 
 ```xml
 <grid columns="48 1fr" rows="32 1fr" gap="6">

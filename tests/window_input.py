@@ -100,6 +100,63 @@ def run(drive=None):
         window.close()
 
 
+def grapheme_edits(type_keys):
+    accent, emoji = "e\u0301", "👩🏾\u200d💻"
+    text = "a" + accent + emoji + "b"
+    values = dict(line=text, area=text, source=f"**{text}**", hidden=f"**{text}**", narrow=emoji + accent)
+    document = canvas.parse_xml("""<canvas vsize="480,300">
+        <input position="0,0" size="480,40" value="${line}"/>
+        <textarea position="0,40" size="480,50" value="${area}"/>
+        <textarea position="0,90" size="480,50" value="${source}" format="markdown"/>
+        <textarea position="0,140" size="480,50" value="${hidden}" format="markdown" hide-marks="true"/>
+        <textarea position="0,190" size="8,100" value="${narrow}"/>
+    </canvas>""")
+    window = direct.Window(title=TITLE, width=480, height=300, flags=direct.WindowCreateFlags.ENABLE_VALIDATION)
+    ui = canvas.CanvasRenderer(document, window)
+
+    def press(*keys):
+        type_keys(*keys)
+        window.poll_events()
+        with direct.DrawScope(window) as frame:
+            ui.update(frame, values)
+            frame.render_pass(ui.render_pass)
+            ui.draw(frame)
+
+    try:
+        press()  # The first draw opens the window.
+        window.poll_events()  # Process the initial focus change before injecting keys.
+        for name in ("line", "area", "source", "hidden"):
+            original = values[name]
+            prefix = ["Right"] * (3 if name == "source" else 1)
+            press("Tab", "Home", *prefix, "Shift_L+Right", "Control_L+c")
+            assert window.clipboard_text() == accent, name
+            press("Right", "Shift_L+Right", "Control_L+x")
+            assert window.clipboard_text() == emoji and values[name] == original.replace(emoji, ""), name
+            press("Control_L+v")
+            assert values[name] == original, name
+            press("Left", "BackSpace", "Delete")
+            assert values[name] == original.replace(accent + emoji, ""), (name, values)
+
+        # Hidden syntax can fall inside a displayed cluster. The caret was
+        # after 'a', and is now between 'e' and its newly bound accent.
+        values["hidden"] = "**e\u0301x**"
+        press("BackSpace")
+        assert values["hidden"] == "**x**"
+        values["hidden"] = "**e**\u0301x"
+        press("Home", "Shift_L+Right", "Control_L+x")
+        assert window.clipboard_text() == accent and values["hidden"] == "x"
+
+        # Each cluster is wider than this field. Home and End must still
+        # select the entire cluster on its own visual row.
+        press("Tab", "Control_L+Home", "Shift_L+End", "Control_L+c")
+        assert window.clipboard_text() == emoji
+        press("Down", "Home", "Shift_L+End", "Control_L+c")
+        assert window.clipboard_text() == accent
+        print("Grapheme selection, clipboard, deletion and wrapping passed")
+    finally:
+        window.close()
+
+
 def x11_driver():
     import ctypes as c
     import re
@@ -111,14 +168,24 @@ def x11_driver():
     display = c.c_void_p(xlib.XOpenDisplay(None))
     assert display
 
-    def send(fn, *args):
+    def send(fn, *args, wait=True):
         fn(display, *args, 0)
-        xlib.XFlush(display)
-        sleep(.12)
+        if wait:
+            xlib.XFlush(display)
+            sleep(.12)
 
-    def key(name, pressed):
+    def key(name, pressed, wait=True):
         code = xlib.XKeysymToKeycode(display, xlib.XStringToKeysym(name.encode()))
-        send(test.XTestFakeKeyEvent, code, int(pressed))
+        send(test.XTestFakeKeyEvent, code, int(pressed), wait=wait)
+
+    def type_keys(*chords):
+        for chord in chords:
+            keys = chord.split("+")
+            for k in keys:
+                key(k, True, False)
+            for k in reversed(keys):
+                key(k, False, False)
+        xlib.XSync(display, 0)
 
     def gesture(stage):
         sleep(.3)
@@ -144,7 +211,15 @@ def x11_driver():
             key("a", False)
             key("Control_L", False)
 
-    return lambda stage: threading.Thread(target=gesture, args=(stage,), daemon=True).start()
+    def drive(stage):
+        threading.Thread(target=gesture, args=(stage,), daemon=True).start()
+    return drive, type_keys
+
+
+def run_x11():
+    drive, type_keys = x11_driver()
+    grapheme_edits(type_keys)
+    run(drive)
 
 
 if __name__ == "__main__":
@@ -156,7 +231,7 @@ if __name__ == "__main__":
         env = dict(os.environ, XDG_SESSION_TYPE="x11")
         env.pop("WAYLAND_DISPLAY", None)
         subprocess.run(["xvfb-run", "-a", sys.executable, "-c",
-                        "from window_input import run, x11_driver; run(x11_driver())"],
+                        "from window_input import run_x11; run_x11()"],
                        cwd=Path(__file__).parent, env=env, check=True)
     else:
         run()

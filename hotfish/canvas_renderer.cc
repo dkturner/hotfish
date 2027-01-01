@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #define HOTFISH_SAUCE
+#include "canvas_graphemes.hpp"
 #include "canvas_grid.hpp"
 #include "canvas_instances.hpp"
 #include <deque>
@@ -1102,11 +1103,6 @@ struct CaretRow {
     float centerY;
     std::vector<float> columns;
     size_t end() const { return start + columns.size() - 1; }
-
-    size_t nearest(float x) const {
-        const auto it = std::ranges::min_element(columns, {}, [x](float column) { return std::abs(x - column); });
-        return start + (it - columns.begin());
-    }
 };
 
 struct Hit {
@@ -1118,17 +1114,37 @@ struct Hit {
     bool pointerEvents;
     std::vector<float> caretColumns;
     std::vector<CaretRow> rows;
+    detail::Graphemes clusters;
     std::optional<detail::MarkdownOffsets> markdown;
-
-    size_t sourceCaret(size_t column, bool afterPrevious = false) const {
-        return markdown ? markdown->source(column, afterPrevious) : column;
-    }
     std::optional<SliderHit> slider;
     std::optional<ScrollHit> scroll;
     bool action = false;
 
+    bool hasText() const { return !caretColumns.empty() || !rows.empty(); }
+
+    size_t displayCaret(size_t pos) const {
+        return markdown ? markdown->display(pos) : pos;
+    }
+
+    size_t sourceCaret(size_t column, bool afterPrevious = false) const {
+        return markdown ? markdown->source(column, afterPrevious) : column;
+    }
+
+    // A binding change or insertion can join the characters on either side of
+    // a caret. Preserve its side of a hidden delimiter if already at a stop.
+    void alignEditor(TextEditor& editor, size_t length) const {
+        editor.clamp(length);
+        auto align = [&](size_t& pos) {
+            const auto column = displayCaret(pos);
+            const auto stop = clusters.snap(column);
+            if (stop != column) pos = sourceCaret(stop, true);
+        };
+        align(editor.caret);
+        align(editor.anchor);
+    }
+
     bool canFocus(bool textWritable) const {
-        return action || slider || (scroll && rows.empty()) || (textWritable && (!caretColumns.empty() || !rows.empty()));
+        return action || slider || (scroll && rows.empty()) || (textWritable && hasText());
     }
 
     bool contains(Vec at) const {
@@ -1441,6 +1457,8 @@ private:
         box.start.x += inset;
         box.end.x -= inset;
         clip = clip.intersect(box);
+        // Bindings can change cluster boundaries between input frames.
+        needsFreshInputLayout |= writable;
         auto content = boundText(current->scope, input);
         if (input.mode != TextInput::Mode::singleLine) {
             const float verticalInset = std::min(4.0f, (box.end.y - box.start.y) / 4);
@@ -1465,12 +1483,10 @@ private:
         const float size = style.fontSize.value_or(12);
         if (!(size > 0) || clip.empty()) return;
         const bool focused = field && writable && editor.field == current->id;
-        if (focused) editor.clamp(content.size());
         const bool markdown = input.mode == TextInput::Mode::markdown;
-        // A binding can change the text or its source offsets between input frames.
-        needsFreshInputLayout |= markdown;
         const bool hideMarks = markdown && boundBoolean(input.hideMarks, current->scope, input.source);
-        detail::MarkdownOffsets offsets;
+        detail::MarkdownOffsets localOffsets;
+        auto& offsets = hideMarks && field ? field->markdown.emplace() : localOffsets;
         const auto emphasis = markdown && (buildMesh || hideMarks)
             ? detail::markdownStyles(content, hideMarks ? &offsets : nullptr, editor.caret,
                                      focused ? editor.pendingMarkerWidth : 0)
@@ -1478,6 +1494,10 @@ private:
         std::u32string visible;
         if (hideMarks) visible = offsets.visibleText(content, 0, offsets.characters.size());
         const auto displayed = hideMarks ? std::u32string_view(visible) : content;
+        detail::Graphemes localClusters;
+        auto& clusters = field ? field->clusters : localClusters;
+        clusters.reset(displayed);
+        if (focused) field->alignEditor(editor, content.size());
         const size_t caret = hideMarks ? offsets.display(editor.caret) : editor.caret;
         const size_t anchor = hideMarks ? offsets.display(editor.anchor) : editor.anchor;
         const auto chain = fonts.resolve(style.fontFamilies);
@@ -1497,10 +1517,11 @@ private:
             size_t start = 0;
             do {
                 size_t stop = start, wordBreak = start;
-                while (stop < paragraph.size() &&
-                       (stop == start || columns[stop + 1] - columns[start] <= extent.x)) {
-                    if (paragraph[stop] == U' ' || paragraph[stop] == U'\t') wordBreak = stop + 1;
-                    ++stop;
+                while (stop < paragraph.size()) {
+                    const auto next = clusters.next(first + stop) - first;
+                    if (stop != start && columns[next] - columns[start] > extent.x) break;
+                    if (paragraph[stop] == U' ' || paragraph[stop] == U'\t') wordBreak = next;
+                    stop = next;
                 }
                 if (stop < paragraph.size() && wordBreak > start) stop = wordBreak;
                 lines.emplace_back(first + start, first + stop);
@@ -1555,7 +1576,7 @@ private:
                     hint.color = color;
                     paintText(singleLine(input.placeholder), hint, rowBox, clip);
                 }
-                if (focused && i == caretRow) {
+                if (focused && i == caretRow && editor.caretVisible(now)) {
                     const float w = std::min(extent.x, 1 / transform.scale.x);
                     const float caretX = std::clamp(columns[std::clamp(caret, first, end) - first],
                                                   box.start.x, box.end.x - w);
@@ -1564,7 +1585,6 @@ private:
             }
             if (field) field->rows.push_back({first, top + 0.5f * lineHeight, std::move(columns)});
         }
-        if (field && hideMarks) field->markdown = std::move(offsets);
     }
 
     void paint(const Slider& slider, Box box, Style style) {
@@ -2343,6 +2363,7 @@ private:
         const auto chain = fonts.resolve(style.fontFamilies);
         std::vector<SelectedGlyph> glyphs;
         auto* columns = field && writable ? &field->caretColumns : nullptr;
+        if (columns) field->clusters.reset(content);
         const auto width = layoutGlyphs(content, chain, size, spacing, glyphs, columns);
         float cursor = box.start.x;
         const float available = box.end.x - box.start.x;
@@ -2350,7 +2371,7 @@ private:
         if (!field || width <= available) cursor += textOffsetX(style, available - width);
         const bool focused = columns && field->id == editor.field;
         if (focused) {
-            editor.clamp(content.size());
+            field->alignEditor(editor, content.size());
             const float visibleWidth = available - caretWidth;
             const float caret = (*columns)[editor.caret];
             editor.scroll = std::clamp(std::clamp(editor.scroll, caret - visibleWidth, caret),
@@ -2380,7 +2401,7 @@ private:
             paintGlyph(selected, chain[selected.fontIndex], {cursor, baseline}, size, paint, clip,
                        {emphasis == Emphasis::bold, emphasis == Emphasis::italic});
         }
-        if (focused) {
+        if (focused && editor.caretVisible(now)) {
             const auto x = std::clamp((*columns)[editor.caret], box.start.x, box.end.x - caretWidth);
             mesh.quad({{x, top}, {x + caretWidth, bottom}}, {}, paint, clip, Shape::solid);
         }
@@ -2715,6 +2736,7 @@ struct CanvasRenderer::Impl {
                     continue;
                 auto value = boundText(instances.find(target.id)->scope, *input);
                 editor = lastTextArea.field == target.id ? lastTextArea : TextEditor{.field = target.id};
+                target.alignEditor(editor, value.size());
                 detail::toggleEmphasis(editor, value, button->format);
                 writeText(*input, *instances.find(target.id), value, bindings);
                 break;
@@ -2814,11 +2836,13 @@ struct CanvasRenderer::Impl {
         const auto row = std::ranges::min_element(hit.rows, {}, [at](const CaretRow& r) {
             return std::abs(at.y - r.centerY);
         });
-        const size_t column = row->nearest(at.x);
-        const size_t pos = hit.sourceCaret(column, column == row->end() && column > row->start);
+        const size_t column = row == hit.rows.end() ? hit.clusters.nearest(hit.caretColumns, 0, at.x)
+                                                    : hit.clusters.nearest(row->columns, row->start, at.x);
+        const bool atEnd = row != hit.rows.end() && column == row->end() && column > row->start;
+        const size_t pos = hit.sourceCaret(column, atEnd);
         if (extend && editor.field == hit.id) editor.move(pos, true);
         else focus(hit, pos);
-        editor.upstream = column == row->end() && row->start < column;
+        editor.upstream = atEnd;
     }
 
     void pointer(PointerEvent event, const Transform& transform,
@@ -2835,7 +2859,7 @@ struct CanvasRenderer::Impl {
         if (event.type == Type::move) {
             if (scrollDrag) dragScroll(at);
             else if (const auto hit = std::ranges::find(hits, captured, &Hit::id);
-                     hit != hits.end() && !hit->rows.empty() && editor.field == captured) {
+                     hit != hits.end() && hit->hasText() && editor.field == captured) {
                 placeTextCaret(*hit, at, true);
                 inputLayoutChanged = true;
             } else dragSlider(at, bindings);
@@ -2864,17 +2888,10 @@ struct CanvasRenderer::Impl {
                 }
                 return;
             }
-            if (bindings.text && target && !target->rows.empty()) {
+            if (bindings.text && target && target->hasText()) {
                 placeTextCaret(*target, at, window->keyboardModifiers().shiftPressed());
                 captured = target->id;
                 inputLayoutChanged = true;
-                return;
-            }
-            if (bindings.text && target && !target->caretColumns.empty()) {
-                const auto& columns = target->caretColumns;
-                auto nearest = std::ranges::min_element(columns, {}, [&](float x) { return std::abs(x - at.x); });
-                focus(*target, nearest - columns.begin());
-                captured = target->id;
                 return;
             }
             if (target && target->action) {
@@ -2940,7 +2957,7 @@ struct CanvasRenderer::Impl {
         const auto hit = std::ranges::find(hits, editor.field, &Hit::id);
         if (hit == hits.end() || hit->rows.empty()) return;
         const auto& rows = hit->rows;
-        const auto caret = hit->markdown ? hit->markdown->display(editor.caret) : editor.caret;
+        const auto caret = hit->displayCaret(editor.caret);
         const auto index = caret - size_t(editor.upstream && caret > 0);
         const auto row = std::prev(std::ranges::upper_bound(rows, index, {}, &CaretRow::start));
         if (key == Key::home) editor.move(shortcut ? 0 : hit->sourceCaret(row->start), extend);
@@ -2956,7 +2973,7 @@ struct CanvasRenderer::Impl {
                 step = std::max(1, int((hit->clip.end.y - hit->clip.start.y) / (rows[1].centerY - rows[0].centerY)));
             const auto nextIndex = (row - rows.begin()) + (up ? -step : step);
             const auto& next = rows[std::clamp<std::ptrdiff_t>(nextIndex, 0, rows.size() - 1)];
-            const auto target = next.nearest(x);
+            const auto target = hit->clusters.nearest(next.columns, next.start, x);
             const bool atEnd = target == next.end() && target > next.start;
             editor.move(hit->sourceCaret(target, atEnd), extend);
             editor.upstream = atEnd;
@@ -2964,12 +2981,13 @@ struct CanvasRenderer::Impl {
         }
     }
 
-    bool editKey(KeyEvent event, std::u32string& text, const TextInput& input, const detail::MarkdownOffsets* offsets) {
+    bool editKey(KeyEvent event, std::u32string& text, const TextInput& input, const Hit& hit) {
+        const auto& offsets = hit.markdown;
         const bool extend = event.modifiers.shiftPressed();
         const bool shortcut = detail::shortcutModifier(event.modifiers);
         const bool multiline = input.mode != TextInput::Mode::singleLine;
         const auto [first, last] = editor.selection();
-        const size_t caret = offsets ? offsets->display(editor.caret) : editor.caret;
+        const size_t caret = hit.displayCaret(editor.caret);
         const size_t length = offsets ? offsets->characters.size() : text.size();
         const auto replace = [&](std::u32string_view value) {
             return offsets ? offsets->replace(editor, text, value) : editor.replace(text, value);
@@ -2985,8 +3003,8 @@ struct CanvasRenderer::Impl {
             else if (right && caret == length) target = text.size();
             else if (!right && caret == 0) target = 0;
             else {
-                const size_t next = right ? caret + 1 : caret - 1;
-                target = offsets ? offsets->source(next, right) : next;
+                const size_t next = right ? hit.clusters.next(caret) : hit.clusters.previous(caret);
+                target = hit.sourceCaret(next, right);
             }
             editor.move(target, extend);
             break;
@@ -2999,13 +3017,13 @@ struct CanvasRenderer::Impl {
         case Key::backspace:
             if (first == last) {
                 if (!caret) return false;
-                editor.anchor = offsets ? offsets->characters[caret - 1] : first - 1;
+                editor.anchor = hit.sourceCaret(hit.clusters.previous(caret));
             }
             return replace({});
         case Key::deleteKey:
             if (first == last) {
                 if (caret >= length) return false;
-                editor.anchor = offsets ? offsets->characters[caret] + 1 : last + 1;
+                editor.anchor = hit.sourceCaret(hit.clusters.next(caret), true);
             }
             return replace({});
         case Key::a:
@@ -3116,11 +3134,12 @@ struct CanvasRenderer::Impl {
         if (!field || !bindings.text)
             return;
         auto value = boundText(instances.find(editor.field)->scope, *field);
-        editor.clamp(value.size());
         const auto* letter = std::get_if<char32_t>(&event);
         const auto hit = std::ranges::find(hits, editor.field, &Hit::id);
-        const auto* offsets = hit != hits.end() && hit->markdown ? &*hit->markdown : nullptr;
-        const bool changed = key ? editKey(*key, value, *field, offsets)
+        if (hit == hits.end() || !hit->hasText()) return;
+        hit->alignEditor(editor, value.size());
+        const auto& offsets = hit->markdown;
+        const bool changed = key ? editKey(*key, value, *field, *hit)
             : letter && printable(*letter) && (offsets ? offsets->replace(editor, value, {letter, 1})
                                                       : editor.replace(value, {letter, 1}));
         if (field->mode != TextInput::Mode::singleLine && editor.revealCaret) inputLayoutChanged = true;

@@ -41,11 +41,10 @@
    mesh with a mirrored UV island and a second UV set as a visual regression
    fixture for both Blender and glTF.
 
-8. **Canvas - Unicode text editing.** Make cursor movement, selection, and
-   deletion operate on whole grapheme clusters in inputs and text areas. Test
-   a combining accent and a joined emoji with marks both visible and hidden in
-   the Markdown editor. Copying and pasting a cluster should preserve its UTF-8
-   text.
+8. **Canvas - Unicode text editing (complete).** Inputs and text areas edit
+   whole grapheme clusters. [Native input tests](tests/window_input.py) check
+   selection, deletion, wrapping and UTF-8 clipboard round trips with Markdown
+   marks visible and hidden.
 
 9. **Physics - continuous collision detection for fast rigid bodies (complete).**
    Sweeps report the first impact and correct closing velocity. The binding

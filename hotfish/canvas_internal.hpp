@@ -430,6 +430,12 @@ struct TextEditor {
     bool revealCaret = true, upstream = false;
     std::optional<float> preferredX;
     size_t pendingMarkerWidth = 0;
+    std::chrono::steady_clock::time_point blinkStart{};
+
+    bool caretVisible(std::chrono::steady_clock::time_point now) const {
+        using namespace std::chrono_literals;
+        return now <= blinkStart || ((now - blinkStart) / 500ms) % 2 == 0;
+    }
 
     void clamp(std::size_t length) {
         caret = std::min(caret, length);
@@ -439,6 +445,7 @@ struct TextEditor {
     std::pair<std::size_t, std::size_t> selection() const { return std::minmax(caret, anchor); }
 
     void move(std::size_t to, bool extend = false) {
+        blinkStart = std::chrono::steady_clock::now();
         revealCaret = true;
         upstream = false;
         preferredX.reset();

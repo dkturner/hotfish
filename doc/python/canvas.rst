@@ -38,6 +38,12 @@ To draw one icon from a bitmap, set ``src-bb="24,0,24,24"`` in XML or pass
 offset, top offset, width and height in source pixels. Scaling applies to the
 selected region, and icons using the same source path share a texture.
 
+In ``<input>`` and ``<textarea>``, moving the caret, selecting text and deleting
+work on whole Unicode grapheme clusters. For example, Backspace removes a
+letter and its combining accent together. The caret blinks every half second
+and becomes visible as soon as you move it or type. Continue calling
+`CanvasRenderer.update()` and drawing frames while idle to see it blink.
+
 Use ``<textarea value="${notes}" format="markdown"/>`` for a wrapping, multiline
 editor backed by a writable UTF-8 string. Omit ``format`` for plain text. Markdown
 source is visible by default. Set ``hide-marks="true"`` to edit the formatted text

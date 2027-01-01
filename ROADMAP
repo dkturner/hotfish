@@ -79,8 +79,9 @@ assembly and reduction operations in [tensor](devnotes/tensor-architecture.md).
   tangent handedness. The [poncho pattern](tests/blender_materials.py)
   and [glTF reference scenes](samples/gltf_materials.py) check mirrored
   normal maps in forward and deferred lighting.
-- **Editing.** Make Canvas selection, deletion and cursor movement
-  respect Unicode grapheme clusters.
+- **Editing.** Canvas inputs and text areas use Unicode 17 grapheme clusters
+  for selection, deletion, cursor movement and wrapping. The [input tests](tests/window_input.py)
+  cover combining accents and joined emoji in both Markdown views.
 
 ### How to verify 1.5
 
