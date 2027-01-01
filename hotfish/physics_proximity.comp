@@ -41,6 +41,8 @@ layout(push_constant) uniform Parameters {
     uint pairCapacity;
 #ifdef DIVIDE_AND_TRUNCATE
     float relaxation;
+#else
+    uint hasRadii;
 #endif
 } params;
 
@@ -207,6 +209,16 @@ uint nextNode(uint node) {
 #ifdef DIVIDE_AND_TRUNCATE
 #include "planar_dat.glsl"
 #else
+layout(std430, binding = 9) readonly buffer VertexRadii { float values[]; } radii;
+
+// Freeze the closest-point coordinates for this sweep, as for friction.
+// Each side contributes its own interpolated half-thickness.
+float contactDistance(uvec4 ids, vec4 weights) {
+    if (params.hasRadii == 0u) return params.radius;
+    return dot(abs(weights), vec4(radii.values[ids.x], radii.values[ids.y],
+                                  radii.values[ids.z], radii.values[ids.w]));
+}
+
 bool inVertexBlock(uint vertex, vec3 delta) {
     vec3 p = position(vertex);
     for (uint i = vertexLinks(vertex) + 1u; i < vertexLinks(vertex + 1u); ++i) {

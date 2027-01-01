@@ -24,8 +24,13 @@ protected:
 class Surface : public SurfaceTopology {
 public:
     HOTFISH_PUBLIC Surface(ResourceGroup&, const std::vector<Vec3>& rest, Triangles faces, Segments segments = {});
+    /// A scalar radius specifies the separation at which contact begins.
     HOTFISH_PUBLIC SurfaceIndex index(tensor::Tensor& state, float radius, uint32_t cacheCapacity = 64,
                                       float floor = -INFINITY, std::optional<float> queryRadius = {});
+    /// Interpolate each side's vertex radii at the closest points and add them.
+    HOTFISH_PUBLIC SurfaceIndex index(tensor::Tensor& state, const std::vector<float>& radii,
+                                      uint32_t cacheCapacity = 64, float floor = -INFINITY,
+                                      std::optional<float> queryRadius = {});
 };
 
 /// Divide and Truncate for initially disjoint surfaces.
@@ -60,6 +65,11 @@ public:
     std::unique_ptr<tensor::Tensor> blocks, reference, squaredDistances;
     HOTFISH_PUBLIC SurfaceIndex(SurfaceTopology&, tensor::Tensor& state, float radius, uint32_t cacheCapacity = 64,
                                 float floor = -INFINITY, std::optional<float> queryRadius = {});
+    HOTFISH_PUBLIC SurfaceIndex(SurfaceTopology&, tensor::Tensor& state, const std::vector<float>& radii,
+                                uint32_t cacheCapacity = 64, float floor = -INFINITY,
+                                std::optional<float> queryRadius = {});
+    /// Contact separation for each pair. A uniform index returns a scalar.
+    HOTFISH_PUBLIC tensor::Expr contactDistance(tensor::StreamGraph&, const Features&) const;
     HOTFISH_PUBLIC tensor::Sequence contacts(tensor::Tensor& previous, float dt, NormalBarrier,
                                              std::optional<Coulomb> friction = {});
     HOTFISH_PUBLIC ContactPairs contactBlocks(tensor::StreamGraph&, tensor::Tensor& previous, float dt, NormalBarrier,
@@ -72,6 +82,7 @@ public:
 
 private:
     // Shared scratch is overwritten by each query, like the hierarchy and cache.
+    std::unique_ptr<tensor::Tensor> vertexRadii;
     Buffer* contactSums = nullptr;
     Buffer *fractions = nullptr, *isolatedDistances = nullptr, *isolatedReference = nullptr;
     ComputePipeline *proximity = nullptr, *emitPairs = nullptr, *truncatePipeline = nullptr, *adjoint = nullptr;
@@ -166,6 +177,10 @@ class SurfaceProjection {
 public:
     SDFCollection& collection;
     float clearance, floor, friction;
+    /// Coulomb coefficient on the horizontal floor. Zero preserves free sliding.
+    float floorFriction = 0;
+    /// Horizontal floor velocity in simulation coordinates, in metres per second.
+    std::array<float, 2> floorVelocity{};
     HOTFISH_PUBLIC SurfaceProjection(SDFCollection&, const Triangles&, tensor::TensorView positions,
                                      tensor::TensorView velocities, tensor::TensorView predicted, float clearance,
                                      float floor = -INFINITY, float friction = .4f, const Segments& segments = {});

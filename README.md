@@ -775,15 +775,15 @@ The `cloth` sample drops a mass–spring sheet onto a walking, skinned Blender c
 
 Build with `cmake --build build --target cloth`, then run `./cloth` from `build/samples` so it can find both `basic-male-cc.blend` and `basic-male-collision.sdf`. The [Python lesson](https://dkturner.github.io/hotfish/tutorial/#cloth) walks through the same simulation.
 
-The C++ `cloth_belt` sample and [its Python counterpart](samples/cloth_belt.py) drape a poncho over the same character. Two quadratic B-spline panels meet over the shoulders and down the sides below the armholes. Weighted attachments support the collar. The outer shoulders drape freely over the upper arms. A flared hem swings freely around both thighs. A temporary grip holds a loose reef knot for 0.32 seconds, pulls the tips apart, then releases the entire rope at 1.10 seconds as the walk begins. Each sweep combines elastic forces, contact with the Cosserat strand and the moving character, and the inertia of each fabric control. Drag with the middle mouse button to orbit.
+The C++ `cloth_belt` sample and [its Python counterpart](samples/cloth_belt.py) drape a poncho over the same character. Two quadratic B-spline panels meet over the shoulders and down the sides below the armholes. The panels rest on the shoulders and flare around both thighs. A pre-threaded elastic rope tightens around the waist under its own tension. Contact and friction support the whole outfit from the first step, with no pins or animated grips. After 1.10 seconds of settling the character accelerates to 1.4 m/s. The camera tracks forward travel while the hips sway, rise and turn with each stride. Each sweep combines elastic forces, contact with the Cosserat strand and the moving character, and the inertia of each fabric control. Drag with the middle mouse button to orbit.
 
 ```sh
 cmake --build build --target cloth_belt
 ./build/samples/cloth_belt
-./build/samples/cloth_belt --headless --frames 150
+./build/samples/cloth_belt --check --frames 180
 ```
 
-The headless run reports end separation, mean belt height, cloth–rope contacts and contacts between the two loops of the knot. Both versions use six simulation steps per frame when a frame count is specified. Run `python samples/benchmark_poncho.py` with NumPy to compare the control, collision and render grids. The [physics guide](doc/python/physics.rst) describes the material, solver and accuracy measurements.
+Run either version with `--headless` to report end separation, mean belt height, shoulder and waist clearance, cloth–rope contacts and contacts between the two loops of the knot. Use `--check` to test the fit at the final walking frame. Both versions use six simulation steps per frame when a frame count is specified. Run `python samples/benchmark_poncho.py` with NumPy to compare the control, collision and render grids. The [physics guide](doc/python/physics.rst) describes the material, solver and accuracy measurements.
 
 ### Drive mesh attributes from tensors
 

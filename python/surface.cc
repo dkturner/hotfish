@@ -69,6 +69,8 @@ void bindSurface(py::module_& m) {
             "reference", [](I& i) { return i.reference.get(); }, ref)
         .def_property_readonly(
             "squared_distances", [](I& i) { return i.squaredDistances.get(); }, ref)
+        .def("contact_distance", &I::contactDistance, "Separation at which each closest pair begins contact.",
+             "graph"_a, "features"_a, py::keep_alive<2, 1>())
         .def("contacts", &I::contacts, "previous"_a, "dt"_a, "barrier"_a, "friction"_a = py::none(),
              py::keep_alive<0, 1>(), py::keep_alive<0, 2>())
         .def("contact_blocks", &I::contactBlocks, "graph"_a, "previous"_a, "dt"_a, "barrier"_a,
@@ -83,7 +85,13 @@ void bindSurface(py::module_& m) {
                                          "Triangle meshes and optional rod segments sharing one position array.")
         .def(py::init<ResourceGroup&, const std::vector<Vec3>&, Triangles, Segments>(), "resources"_a, "rest"_a,
              "faces"_a, py::kw_only(), "segments"_a = Segments{}, py::keep_alive<1, 2>())
-        .def("index", &Surface::index, "state"_a, "radius"_a, py::kw_only(), "cache_capacity"_a = 64,
+        .def("index", py::overload_cast<Tensor&, float, uint32_t, float, std::optional<float>>(&Surface::index),
+             "Use the same contact distance for all pairs.",
+             "state"_a, "radius"_a, py::kw_only(), "cache_capacity"_a = 64,
+             "floor"_a = -INFINITY, "query_radius"_a = py::none(), py::keep_alive<0, 1>(), py::keep_alive<0, 2>())
+        .def("index", py::overload_cast<Tensor&, const std::vector<float>&, uint32_t, float, std::optional<float>>(&Surface::index),
+             "Sum the two radii interpolated at the closest features. Supply one positive radius per vertex.",
+             "state"_a, "radii"_a, py::kw_only(), "cache_capacity"_a = 64,
              "floor"_a = -INFINITY, "query_radius"_a = py::none(), py::keep_alive<0, 1>(), py::keep_alive<0, 2>());
     m.def("spring_sweep", &springSweep, "Fused colored spring solve with an optional displacement bound.",
           "resources"_a, "state"_a, "previous"_a, "inertia"_a, "neighbors"_a, "material"_a, "coloring"_a, py::kw_only(),
@@ -158,6 +166,10 @@ void bindSurface(py::module_& m) {
         .def_readwrite("clearance", &P::clearance)
         .def_readwrite("floor", &P::floor)
         .def_readwrite("friction", &P::friction)
+        .def_readwrite("floor_friction", &P::floorFriction,
+                       "Coulomb coefficient on the horizontal floor. Defaults to zero for free sliding.")
+        .def_readwrite("floor_velocity", &P::floorVelocity,
+                       "Horizontal floor velocity (vx, vy) in simulation coordinates, in metres per second.")
         .def(
             "prepare",
             [](P& p, uint32_t slot, const Poses& poses, bool only) { p.collection.prepare(slot, poses, only); },

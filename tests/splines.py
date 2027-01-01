@@ -520,7 +520,7 @@ class Splines(unittest.TestCase):
 
     def test_poncho_step(self):
         outfit = poncho.Outfit(device)
-        renderer, walk, _, _ = poncho.scene_graph(device, outfit, device.allocate_image(64, 64))
+        renderer, walk, update, nodes = poncho.scene_graph(device, outfit, device.allocate_image(64, 64))
         fields = outfit.body.collection.fields
         # A true signed distance changes by at most the spacing along an edge.
         for field in fields:
@@ -528,20 +528,26 @@ class Splines(unittest.TestCase):
             for axis in range(3):
                 self.assertLessEqual(abs(np.diff(np.asarray(grid), axis=axis)).max(), grid.voxel_size+1e-5)
         sample = walk.fixed_step_sampler(poncho.DT)
-        step = round(poncho.RELEASE/poncho.DT)
+        # The acceleration phase runs once. Only the steady walk can wrap.
+        ramp = round(walk.RAMP/poncho.DT)
+        period = round(walk.PERIOD/poncho.DT)
+        hip = walk.names.index("Hips")
+        self.assertIs(sample(ramp), sample(ramp+period))
+        for tick in (ramp//2, period+ramp//2, period+ramp):
+            np.testing.assert_allclose(np.asarray(sample(tick)[hip]),
+                                       np.asarray(walk.sample(tick*poncho.DT)[hip]), atol=1e-6)
+        path = [np.asarray(sample(ramp+i)[hip])[3, :3] for i in range(0, period, 9)]
+        self.assertTrue(np.all(np.ptp(path, axis=0) > [.085, .020, .033]))
+        self.assertAlmostEqual(walk.SPEED*(walk.gait_time(2)-walk.gait_time(1)), 1.4)
+        step = round(poncho.WALK_START/poncho.DT)
         frame = device.draw_context()
         outfit.advance(frame, sample, step, 2)
         frame.submit().wait()
         graph = tensor.StreamGraph(device)
-        host = []
-        for src in (outfit.control_x, outfit.targets):
-            dst = tensor.Tensor(device, src.view.shape, host_visible=True)
-            graph.output(graph.input(src), dst)
-            host.append(dst)
+        host = tensor.Tensor(device, outfit.control_x.view.shape, host_visible=True)
+        graph.output(graph.input(outfit.control_x), host)
         graph.compile().run(device)
-        q, targets = [read(buf.view) for buf in host]
-        expected = [tuple(sample(2)[i]*p)[:3] for i, p in outfit.local]
-        np.testing.assert_allclose(targets, expected, atol=1e-6)
+        q = read(host.view)
         self.assertEqual(len(outfit.seams), 10)
         for a, b, c in outfit.seams:
             np.testing.assert_allclose(q[a]+q[c], 2*q[b], atol=1e-6)
@@ -565,16 +571,26 @@ class Splines(unittest.TestCase):
         self.assertLess(metrics["angle"], .01)
         self.assertLess(metrics["gap"], .001)
         self.assertLess(metrics["penetration"], 1.)
-        self.assertAlmostEqual(outfit.mass, .45430, places=4)
+        self.assertAlmostEqual(outfit.mass, .39206, places=4)
         # Both side seams stay closed on the rendered surface below the waist.
         front, back = low.reshape(2, 73, 46, 3)
         np.testing.assert_allclose(front[:33, ::45], back[::-1][:33, ::45], atol=1e-6)
+
+        # The tracked view cancels forward travel for all three moving
+        # drawables and leaves the local orbit and lateral sway intact.
+        orbit = renderer.view()
+        with direct.DrawScope(device) as frame:
+            update.record(frame)
+            poncho.draw_walk(frame, renderer, orbit, walk, nodes, 2.)
+        world = np.eye(4)
+        world[1, 3] = -walk.SPEED*walk.gait_time(2.)
+        np.testing.assert_allclose(np.asarray(renderer.view()).T @ world, np.asarray(orbit).T, atol=1e-6)
 
     def test_poncho_drape(self):
         outfit = poncho.Outfit(device)
         renderer, walk, _, _ = poncho.scene_graph(device, outfit, device.allocate_image(64, 64))
         sample = walk.fixed_step_sampler(poncho.DT)
-        # Settle under gravity for a quarter second, before the belt pulls.
+        # Both panels and the entire rope are free to settle from the first step.
         for tick in range(0, 90, 6):
             frame = device.draw_context()
             outfit.advance(frame, sample, tick, 6)
@@ -583,15 +599,59 @@ class Splines(unittest.TestCase):
         graph = tensor.StreamGraph(device)
         graph.stage(outfit.shade)
         graph.output(graph.input(outfit.cloth), host)
+        positions = tensor.Tensor(device, outfit.positions.view.shape, host_visible=True)
+        graph.output(graph.input(outfit.positions), positions)
         graph.compile().run(device)
         front, back = read(host.view).reshape(2, 73, 46, 3)
+        surface = read(host.view).reshape(-1, 3)
+        rope = read(positions.view)[outfit.nc:]
+        ring = rope[outfit.waist]
+        fields, pose = outfit.body.collection.fields, sample(0)
+        self.assertGreater(distances(surface, fields, pose).min(), 0.)
+        # Include edge midpoints to catch an unsupported span between nodes.
+        band = np.concatenate([ring, (ring[:-1]+ring[1:])/2])
+        clearance = distances(band, fields, pose)
+        self.assertGreater(clearance.min(), poncho.RADIUS)
+        self.assertLess(np.median(clearance), .033)
+        self.assertGreater(ring[:, 2].min(), 1.13)
+        gap = np.linalg.norm(band[:, None]-surface, axis=2).min(axis=1)
+        self.assertLess(np.median(gap), .018)
+        self.assertGreater(np.median(gap), poncho.RADIUS)
         # A smooth seam alone can still bridge high above the upper arm.
         # Check both sides of each shoulder against the stationary body.
         for edge in (slice(0, 9), slice(-9, None)):
             cap = np.concatenate([front[-10:, edge], back[:10, edge]]).reshape(-1, 3)
-            clearance = distances(cap, outfit.body.collection.fields, sample(0))
+            clearance = distances(cap, fields, pose)
             self.assertGreater(clearance.min(), 0.)
-            self.assertLess(np.median(clearance), .040)
+            self.assertLess(np.median(clearance), .022)
+
+    def test_dropped_belt_stays_on_ground(self):
+        # Drop an unstretched length of belt behind the walker at cruising
+        # speed. Its downward impact is enough to arrest the horizontal slip.
+        strand = [(i*.03, .9, .011) for i in range(-8, 9)]
+        with patch.object(poncho, "belt", return_value=(strand, strand, [False]*len(strand))):
+            outfit = poncho.Outfit(device)
+        renderer, walk, _, _ = poncho.scene_graph(device, outfit, device.allocate_image(64, 64))
+        sample = walk.fixed_step_sampler(poncho.DT)
+        start = 2.5
+        outfit.clock.view.buffer.set_data(0, np.float32(start).tobytes())
+        velocities = np.zeros(outfit.velocity.view.shape, np.float32)
+        velocities[outfit.nc:, 2] = -3.
+        outfit.velocity.view.buffer.set_data(0, velocities.tobytes())
+        steps = 24
+        for i in range(0, steps, 6):
+            frame = device.draw_context()
+            outfit.advance(frame, sample, round(start/poncho.DT)+i, 6)
+            frame.submit().wait()
+        host = tensor.Tensor(device, outfit.positions.view.shape, host_visible=True)
+        graph = tensor.StreamGraph(device)
+        graph.output(graph.input(outfit.positions), host)
+        graph.compile().run(device)
+        rope = read(host.view)[outfit.nc:]
+        world_y = rope[:, 1] - walk.SPEED*steps*poncho.DT
+        # Allow for the 1 mm of free fall before the first impact.
+        np.testing.assert_allclose(world_y, .9-walk.SPEED*.001/3, atol=.0005)
+        np.testing.assert_allclose(rope[:, 2], .01, atol=.0001)
 
     def test_belt_rest_length(self):
         rope, rest, waist = poncho.belt()
@@ -611,6 +671,39 @@ class Splines(unittest.TestCase):
             offset = samples[:, None] - initial[:-1]
             t = np.clip((offset*edges).sum(2)/(edges*edges).sum(1), 0., 1.)
             self.assertGreater(np.linalg.norm(offset-t[:, :, None]*edges, axis=2).min(), 2*poncho.RADIUS)
+
+    def test_mixed_thickness(self):
+        # Two probes at the same height above a tapered panel. Only the
+        # thicker one touches. Two bare strands cross beyond the panel.
+        points = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (.25, .25, .010), (.5, .25, .010),
+                  (2, 0, 0), (4, 0, 0), (3, -1, .015), (3, 1, .015)]
+        radii = [.002, .004, .004, .009, .002, .009, .009, .009, .009]
+        surface = physics.Surface(device, points, [(0, 1, 2)], segments=[(5, 6), (7, 8)])
+        x = upload(points)
+        for invalid in ([], radii[1:], [0.]*9, [float("nan")]*9):
+            with self.assertRaises(ValueError):
+                surface.index(x, radii=invalid)
+        with self.assertRaises(ValueError):
+            surface.index(x, radii=radii, query_radius=.015)
+        index = surface.index(x, radii=radii)
+        barrier = physics.NormalBarrier(1000)
+        g = tensor.StreamGraph(device)
+        fused, composed = [tensor.Tensor(device, (9, 3, 3), host_visible=True) for _ in range(2)]
+        g.stage(index.contacts(x, .01, barrier))
+        g.output(g.input(index.blocks), fused)
+        pairs = index.contact_blocks(g, x, .01, barrier, capacity=8)
+        g.output(g.input(index.blocks), composed)
+        count = tensor.Tensor(device, (1,), dtype=pairs.count.dtype, host_visible=True)
+        g.output(g.input(pairs.count), count)
+        run = g.compile()
+        for _ in range(2):  # Cold traversal and cache reuse.
+            run.run(device)
+            self.assertEqual(np.frombuffer(count.view.buffer.get_data(), np.uint32)[0], 2)
+            blocks = read(fused.view)
+            np.testing.assert_allclose(blocks, read(composed.view), atol=1e-7)
+            forces = blocks[:, 0, 2]/.01**2
+            np.testing.assert_allclose(forces[3:], [2, 0, -1.5, -1.5, 1.5, 1.5], atol=1e-5)
+            self.assertAlmostEqual(float(forces.sum()), 0., places=5)
 
     def test_poncho_contact(self):
         rest, panels, mapping = poncho.garment()

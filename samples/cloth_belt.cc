@@ -1,8 +1,8 @@
 // Copyright (c) 2026 David Turner
 // SPDX-License-Identifier: Apache-2.0
 
-// A B-spline poncho and a pre-threaded reef knot. Hold, cinch, then release the
-// entire strand as the walk begins. Run with --headless for measurements.
+// A freely draped B-spline poncho with a pre-threaded elastic rope belt.
+// Run with --headless for measurements.
 #include <algorithm>
 #include <charconv>
 #include <chrono>
@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <hotfish/physics.hpp>
 #include <hotfish/surface.hpp>
+#include <glm/gtc/matrix_transform.hpp>
 #include <iomanip>
 #include <iostream>
 #include <numbers>
@@ -30,7 +31,7 @@ using namespace tensor;
 using physics::Face;
 
 static_assert(sizeof(glm::vec3) == 3 * sizeof(float));
-constexpr double dt = 1. / 360, hold = .32, release = 1.10;
+constexpr double dt = 1. / 360, settling = .4, walkStart = 1.10;
 constexpr uint32_t maxSteps = 8, stepsPerFrame = 6, sides = 12;
 constexpr float radius = .009f;
 constexpr double pi = std::numbers::pi;
@@ -47,6 +48,7 @@ struct Pattern {
     std::vector<Face> faces;
     physics::Segments segments;
     std::vector<bool> waist;
+    std::array<std::vector<uint32_t>, 2> shoulderSamples;
 
     Pattern() {
         garment();
@@ -94,12 +96,12 @@ struct Pattern {
                     auto p = seed[mapping.back()];
                     panel.push_back({p.x, p.y, p.z});
                     // Flat cutting pattern in metres with a flared hem and collar cutout.
-                    double halfWidth = .31 + .136 * std::max(0., 1 - row / 11.)
-                                       + (shoulder - .31) * std::clamp((row - 11.) / 7, 0., 1.);
-                    double y = .038 * std::min(row, 18u) + .061 * std::max(0., row - 18.);
-                    y -= .105 * std::max(0., 1 - 4 * u * u) * std::max(0., (row - 18.) / 5);
-                    y -= .038 * 18 + .061 * 5;
-                    y += .055 * u * u * std::min(1., (length - row) / 5.);  // Taper the sleeve edge.
+                    double halfWidth = .26 + .186 * std::max(0., 1 - row / 11.)
+                                       + (.35 - .26) * std::clamp((row - 11.) / 7, 0., 1.);
+                    double y = .038 * std::min(row, 18u) + .052 * std::max(0., row - 18.);
+                    y -= .086 * std::max(0., 1 - 4 * u * u) * std::max(0., (row - 18.) / 5);
+                    y -= .038 * 18 + .052 * 5;
+                    y += .065 * u * u * std::min(1., (length - row) / 5.);  // Taper the sleeve edge.
                     pattern.push_back({float(halfWidth * u), float(back ? -y : y), 0});
                 }
             }
@@ -133,6 +135,8 @@ struct Pattern {
                         points.push_back(point);
                         uv.push_back({u, v});
                     }
+                    if ((bases.empty() ? h - j : j) <= 4 && std::min(i, w - i) <= 4)
+                        shoulderSamples[i > w / 2].push_back(grid.back());
                     if (i && j) {
                         auto a = k - w - 2, b = k - w - 1, c = k, d = k - 1;
                         faces.push_back({a, b, c});
@@ -204,8 +208,8 @@ struct Pattern {
             if (!ropeRest.empty())
                 segments.push_back({id - 1, id});
             points.emplace_back(world(p));
-            ropeRest.emplace_back(world(ring ? glm::dvec3(.51 * p.x, .51 * (p.y + .233) - .233, p.z)
-                                             : glm::dvec3(.63 * p.x, .82 * p.y - .09, .81 * p.z)));
+            ropeRest.emplace_back(world(ring ? glm::dvec3(.53 * p.x, .53 * (p.y + .233) - .233, p.z)
+                                             : glm::dvec3(.71 * p.x, .86 * p.y - .09, .9 * p.z)));
             waist.push_back(ring);
         };
         for (size_t i = 0; i + 1 < curve.size(); ++i) {
@@ -241,6 +245,12 @@ Expr rows(uint32_t start, uint32_t count) {
     return constant({count}, ids);
 }
 
+std::vector<float> contactRadii(uint32_t cloth, uint32_t rope) {
+    std::vector<float> radii(cloth, .003f);
+    radii.resize(cloth + rope, radius);
+    return radii;
+}
+
 struct Outfit {
     uint32_t nc, nr, n;
     Tensor positions, state, ropeGoal, ropeBlocks;
@@ -249,12 +259,6 @@ struct Outfit {
     physics::Rods rope;
     TensorView velocity, projected, controlX;
     Sequence begin, sweep, project, finish;
-    size_t neck = 0;
-    std::vector<glm::vec4> anchors;
-    std::optional<TensorView> pinTargets;
-    std::vector<Tensor> uploads;
-    std::optional<Program> copyTargets;
-
     Outfit(Device& device, const Pattern& p)
         : nc(p.points.size() - p.ropeRest.size()),
           nr(p.ropeRest.size()),
@@ -264,39 +268,16 @@ struct Outfit {
           ropeGoal(device, {nr, 3}),
           ropeBlocks(device, {nr, 3, 3}),
           topology(device, coordinates(p.points), p.faces, p.segments),
-          index(topology.index(state, 2 * radius, 64, -INFINITY, .046f)),
-          rope(device, coordinates(p.ropeRest), {}, 105, .00009f, .026f),
+          index(topology.index(state, contactRadii(nc, nr), 64, -INFINITY, .046f)),
+          rope(device, coordinates(p.ropeRest), {}, 70, .00009f, .026f),
           velocity(storage(device, {n, 3})),
           projected(storage(device, {n, 3})),
           controlX(storage(device, {uint32_t(p.seed.size()), 3})) {
-        const auto start = storage(device, {nr, 3}), clock = storage(device, {1});
-        const auto grip = storage(device, {nr, 3}), pull = storage(device, {nr, 3});
-        std::vector<glm::vec3> controls(nr, glm::vec3(0)), offsets = controls;
-        for (uint32_t i = 0; i < nr; ++i) {
-            offsets[i] = p.ropeRest[i] - p.points[nc + i];
-            if (p.waist[i])
-                controls[i] = {.035f, .035f, .08f};
-        }
-        controls.front() = controls.back() = glm::vec3(.35f);
-        offsets.front() = {-.235f, .055f, .34f};
-        offsets.back() = {.27f, .055f, .365f};
+        const auto clock = storage(device, {1});
         rope.setPose(coordinates(std::span(p.points).subspan(nc)));
         put(positions.view(), p.points);
-        put(start, std::span(p.points).subspan(nc));
         put(velocity, std::vector<float>(3 * n));
         put(clock, std::array{0.f});
-        put(grip, controls);
-        put(pull, offsets);
-        // Fade the full grip to light waist support and a pull on both tips.
-        // All weights, including those along the waist, vanish at release.
-        auto hands = [&](StreamGraph& graph, Expr proposed) {
-            auto time = graph.input(clock);
-            auto u = maximum(0, minimum(1, (time - hold) / (release - hold)));
-            auto support = maximum(0, 1 - 3 * u);
-            auto weight = minimum(1, 4 * (1 - u)) * maximum(support, graph.input(grip));
-            auto handle = graph.input(start) + u * u * (3 - 2 * u) * graph.input(pull);
-            return proposed + weight * (handle - proposed);
-        };
 
         physics::Model model;
         // At 2% Green strain this cloth carries 12 N/m in warp and 17 N/m in weft.
@@ -309,8 +290,8 @@ struct Outfit {
         material.warpCompressionStiffness = .6f;
         material.weftCompressionStiffness = .85f;
         uint32_t k = p.seed.size(), w = p.panels.front().shape()[0], half = p.mapping.size() / 2;
-        std::vector<float> springs, masses(k), factors;
-        std::vector<uint32_t> pinIds, seamIds, groups(k);
+        std::vector<float> masses(k), factors;
+        std::vector<uint32_t> seamIds, groups(k);
         std::iota(groups.begin(), groups.end(), 0);
         std::array<physics::DeformableBody, 2> bodies;
         for (uint32_t side = 0; side < 2; ++side) {
@@ -319,7 +300,6 @@ struct Outfit {
             for (float m : model.fabricMasses(bodies[side]))
                 masses[p.mapping[index++]] += m;
         }
-        const auto& knots = p.panels.front().knotsU();
         for (uint32_t i = 0; i < w; ++i) {
             auto a = p.mapping[half - 2 * w + i], b = p.mapping[half - w + i], c = p.mapping[half + w + i];
             // For matching clamped knots, C1 requires a - 2b + c = 0.
@@ -330,23 +310,7 @@ struct Outfit {
                 factors.insert(factors.end(), {1 / masses[a] / denom, -2 / masses[b] / denom, 1 / masses[c] / denom});
                 groups[a] = groups[c] = b;
             }
-            for (auto id : {b, p.mapping[half + i]}) {
-                auto x = p.seed[id].x, y = p.seed[id].y, z = p.seed[id].z;
-                float u = std::abs(x - center.x) / shoulder;
-                // Support the collar, leaving the outer shoulders free to drape.
-                float weight = .58f * std::max(0.f, 1 - std::abs(u - .375f) / .25f);
-                if (weight == 0)
-                    continue;
-                anchors.emplace_back(x, y, z - .047f, 1);
-                float length = 2 * shoulder * (knots[i + 3] - knots[i]) / 3;
-                springs.push_back(dt * dt * 450 * length * weight / (1 - weight));
-                pinIds.push_back(id);
-            }
         }
-        const auto pinCount = uint32_t(pinIds.size());
-        pinTargets = storage(device, {pinCount, 3});
-        auto src = input("anchors", pinTargets->shape());
-        copyTargets.emplace(compile(device, std::array{src}, std::array{src}));
         uint32_t count = seamIds.size() / 3;
         auto triples = constant({3 * count}, seamIds), projection = constant({count, 3, 1}, factors);
         auto groupIds = constant({k}, groups);
@@ -376,12 +340,18 @@ struct Outfit {
         auto x = graph.input(positions.view()), v = graph.input(velocity);
         auto up = constant({3}, std::array{0.f, 0.f, 1.f});
         auto old = graph.input(controlX), speed = graph.input(controlV);
-        auto gravity = (9.81 * dt) * up;
+        // Integrate near the SDFs in a frame accelerating along -Y at startup.
+        auto u = minimum(1, maximum(0, (graph.input(clock) - walkStart) / Walk::ramp));
+        auto acceleration = (6 * Walk::speed / Walk::ramp) * u * (1 - u);
+        auto backward = constant({3}, std::array{0.f, 1.f, 0.f});
+        auto kick = dt * (acceleration * backward - 9.81f * up);
         // Integrate linear air resistance (N s/m³) per unit area.
         float drag = 1 + dt * 3.5 / material.areaDensity;
-        graph.output(old + dt * (speed - gravity) / drag, target);
+        graph.output(old + dt * (speed + kick) / drag, target);
         graph.output(old, accepted);
-        auto goal = x[ropeIds] + dt * (v[ropeIds] - gravity) / (1 + 2 * dt);
+        // Dissipate the initial elastic recoil without prescribing any positions.
+        auto damping = 2 + 65 * maximum(0, 1 - graph.input(clock) / settling);
+        auto goal = x[ropeIds] + dt * (v[ropeIds] + kick) / (1 + dt * damping);
         graph.output(x, state.view());
         graph.output(goal, ropeGoal.view());
         graph.output(graph.input(clock) + dt, clock);
@@ -402,24 +372,23 @@ struct Outfit {
         graph.stage(index.bounds());
         // Inertial transport. Gravity enters through the residual so that
         // equilibrium is a fixed point even with a finite sweep budget.
-        // Start touching strands at rest so the first sweep can find sticking
-        // friction. Blend back to free flight over the next few millimetres.
+        // Warm-start sticking contacts with the strand's mean velocity.
+        // This preserves translation even for close links inside the knot.
+        // All links retain their individual inertial targets in the solve.
         auto gap2 = graph.input(index.squaredDistances->view())[ropeIds] - 4 * radius * radius;
         auto flight = minimum(1, maximum(0, gap2 / .00015f));
-        auto prediction = x[ropeIds] + unsqueeze(flight, 1) * (goal - x[ropeIds]);
-        move(graph, old + dt * speed / drag, hands(graph, prediction));
+        auto drift = x[ropeIds] + (dt / nr) * sum(v[ropeIds], 0);
+        auto prediction = drift + unsqueeze(flight, 1) * (goal - drift);
+        move(graph, old + dt * speed / drag, prediction);
         begin = graph.compile();
 
         StreamGraph step(device);
-        step.stage(index.contacts(positions, dt, physics::NormalBarrier(2300), physics::Coulomb(1.2f, .003f)));
+        step.stage(index.contacts(positions, dt, physics::NormalBarrier(3400), physics::Coulomb(.75f, .008f)));
         auto current = step.input(state.view()), contact = step.input(index.blocks->view());
         auto position = step.input(accepted);
         // Assemble external blocks on shared rows. The shell tangent couples
         // all overlapping basis functions, including across the shared seam.
-        auto pins = constant({pinCount}, pinIds);
-        auto tension = physics::inertiaBlock(position[pins], step.input(*pinTargets)).packed();
-        auto blocks = scatter_sum(pins, tension * constant({pinCount, 1, 1}, springs), k);
-        blocks = blocks + transpose(contact[clothIds]);
+        auto blocks = transpose(contact[clothIds]);
         auto inertia = physics::inertiaBlock(position, step.input(target), drag);
         blocks = blocks + inertia.packed() * constant({k, 1, 1}, masses);
         auto external = physics::VertexBlock::unpack(materialize(blocks));
@@ -428,7 +397,7 @@ struct Outfit {
         step.output(contact[ropeIds], ropeBlocks.view());
         step.stage(rope.positionSweep(ropeGoal, dt, nullptr, &ropeBlocks));
         auto strand = current[ropeIds];
-        move(step, response, hands(step, strand + .8f * (step.input(rope.positions->view()) - strand)));
+        move(step, response, strand + .8f * (step.input(rope.positions->view()) - strand));
         step.output(current[ropeIds], rope.positions->view());
         step.stage(rope.orientationSweep());
         step.output(step.input(positions.view()), projected);
@@ -447,9 +416,14 @@ struct Outfit {
         // so that the area average does not dilute isolated edge contacts.
         auto required = end.snapshot((body - before)[clothIds]);
         auto change = end.snapshot(correction(required));
-        auto ratio = sum(sample(change) * required, 1) / maximum(sum(required * required, 1), 1e-20f);
+        auto depth2 = sum(required * required, 1);
+        auto ratio = sum(sample(change) * required, 1) / maximum(depth2, 1e-20f);
         auto unmet = required * unsqueeze(maximum(0.f, 1.f - ratio), 1);
-        change = end.snapshot(change + correction(unmet));
+        // Normalize the residual by contacting area. Cap the amplification
+        // for controls with only a sliver of support in contact.
+        auto support = transpose(unsqueeze(greater(depth2, 0), 1) * areas);
+        auto residual = transpose(unmet * areas) / maximum(.15f * controlAreas, support);
+        change = end.snapshot(change + residual);
         move(end, oldQ + change, body[ropeIds]);
         auto reached = [](Expr actual, Expr requested) {
             auto error = norm(actual - requested, 1);
@@ -468,26 +442,11 @@ struct Outfit {
         finish = commit.compile();
     }
 
-    void bind(const Rig& rig, std::span<const glm::mat4> initial) {
-        neck = rig.jointIndex("Neck");
-        auto inverse = glm::inverse(initial[neck]);
-        for (auto& anchor : anchors)
-            anchor = inverse * anchor;
-    }
-
-    void advance(Device& device, DrawContext& frame, physics::SurfaceProjection& collision, uint32_t steps,
-                 std::span<const glm::mat4> poses) {
-        size_t stride = poses.size() / (steps + 1);
-        std::vector<glm::vec3> targets(anchors.size());
+    void advance(DrawContext& frame, physics::SurfaceProjection& collision, uint64_t tick, uint32_t steps) {
         for (uint32_t i = 1; i <= steps; ++i) {
-            // A distinct upload for every substep in every in-flight frame.
-            auto slot = frame.frameSlot() * maxSteps + i - 1;
-            while (uploads.size() <= slot)
-                uploads.emplace_back(device, pinTargets->shape(), BufferUsageFlag::Shared);
-            for (size_t j = 0; j < anchors.size(); ++j)
-                targets[j] = glm::vec3(poses[i * stride + neck] * anchors[j]);
-            put(uploads[slot].view(), targets);
-            copyTargets->record(frame, std::array{Argument(uploads[slot].view())}, std::array{*pinTargets});
+            // A stationary floor moves along +Y in the walker's frame.
+            double t = (tick + i - 1) * dt - walkStart;
+            collision.floorVelocity = {0, float(Walk::speed * (Walk::gaitTime(t + dt) - Walk::gaitTime(t)) / dt)};
             begin.record(frame);
             for (int iteration = 0; iteration < 3; ++iteration) {
                 sweep.record(frame);
@@ -498,7 +457,8 @@ struct Outfit {
         }
     }
 
-    void report(Device& device, const Pattern& p, int frame) {
+    void report(Device& device, const Pattern& p, int frame, const physics::SDFCollection& body,
+                std::span<const glm::mat4> pose, bool check) {
         Tensor host(device, {n, 3}, BufferUsageFlag::Shared);
         StreamGraph read(device);
         read.output(read.input(positions.view()), host.view());
@@ -537,11 +497,55 @@ struct Outfit {
             mixed += lo < nc && nc <= hi;
             knot += nc <= lo && lo < first && last <= hi;
         }
+        // Sample the same bone-local fields as the solver at the end of this frame.
+        auto distance = [&](glm::vec3 point) {
+            float result = INFINITY;
+            for (const auto& field : body.fields) {
+                const auto& transform = pose[field.joint];
+                auto local = glm::transpose(glm::mat3(transform)) * (point - glm::vec3(transform[3]));
+                const auto& grid = field.grid;
+                bool inside = true;
+                for (int axis = 0; axis < 3; ++axis) {
+                    float offset = local[axis] - grid.origin()[axis];
+                    inside &= offset >= 0 && offset <= grid.voxelSize() * (grid.size()[axis] - 1);
+                }
+                if (inside)
+                    result = std::min(result, grid.sample({local.x, local.y, local.z}).distance);
+            }
+            return result;
+        };
+        auto median = [](std::vector<float>& values) {
+            auto mid = values.begin() + values.size() / 2;
+            std::nth_element(values.begin(), mid, values.end());
+            return *mid;
+        };
+        float shoulderGap = 0;
+        for (const auto& side : p.shoulderSamples) {
+            std::vector<float> gaps;
+            for (auto id : side)
+                gaps.push_back(distance(data[id]));
+            shoulderGap = std::max(shoulderGap, median(gaps));
+        }
+        std::vector<float> band;
+        for (auto i = first; i < last; ++i) {
+            band.push_back(distance(data[i]));
+            if (i + 1 < last)
+                band.push_back(distance(.5f * (data[i] + data[i + 1])));
+        }
+        float beltGap = median(band);
         double time = frame / 60.;
-        auto phase = time < hold ? "hold" : time < release ? "pull" : "free";
+        auto phase = time < walkStart ? "settle" : "walk";
         std::cout << std::fixed << std::setprecision(2) << time << " s · " << phase << std::setprecision(3)
                   << " · end span " << glm::distance(data[nc], data.back()) << " m · waist height " << height / count
-                  << " m · " << mixed << " cloth–rope contacts · " << knot << " knot contacts" << std::endl;
+                  << " m · " << mixed << " cloth–rope contacts · " << knot << " knot contacts"
+                  << " · shoulder gap " << shoulderGap * 1000 << " mm · belt centre " << beltGap * 1000 << " mm from body"
+                  << std::endl;
+        if (check && time >= walkStart) {
+            if (!mixed || !knot || height / count < 1.13 || height / count > 1.30)
+                throw std::runtime_error("belt lost contact or slipped off the waist");
+            if (shoulderGap > .022f || beltGap > .033f || *std::min_element(band.begin(), band.end()) < radius)
+                throw std::runtime_error("poor fit at the shoulders or waist");
+        }
     }
 };
 
@@ -718,7 +722,7 @@ struct Display {
 };
 
 struct Options {
-    bool headless = false;
+    bool headless = false, check = false;
     int frames = 0;
     std::filesystem::path assets;
 };
@@ -729,17 +733,21 @@ Options parse(int argc, char** argv) {
         const std::string_view flag(argv[i]);
         if (flag == "--headless") {
             options.headless = true;
+        } else if (flag == "--check") {
+            options.check = options.headless = true;
         } else if (flag == "--frames" && i + 1 < argc) {
             const std::string_view number(argv[++i]);
             auto [end, error] = std::from_chars(number.begin(), number.end(), options.frames);
             if (error != std::errc{} || end != number.end() || options.frames <= 0)
                 throw std::invalid_argument("expected a positive frame count");
         } else {
-            throw std::invalid_argument("usage: cloth_belt [--headless] [--frames count]");
+            throw std::invalid_argument("usage: cloth_belt [--headless | --check] [--frames count]");
         }
     }
     if (options.headless && !options.frames)
         options.frames = 150;
+    if (options.check && options.frames <= int(60 * walkStart))
+        throw std::invalid_argument("--check needs at least one walking frame");
     options.assets = std::filesystem::path(argv[0]).parent_path();
     // Multi-configuration generators put executables one level below the assets.
     if (!std::filesystem::exists(options.assets / "basic-male-cc.blend") &&
@@ -771,15 +779,14 @@ void run(Device& device, Window* window, const Options& options) {
     if (rigs.empty())
         throw std::runtime_error("character has no armature");
     auto& rig = *rigs.front();
-    Walk walk(device, rig);
+    Walk walk(device, rig, true);
     auto fields = loadFields((options.assets / "basic-male-collision.sdf").string().c_str(), rig);
     std::array<physics::Vec3, 2> bounds{{{-1, -1, .2f}, {1, 1, 2}}};
     physics::SDFCollection body(device, std::move(fields), maxSteps, bounds);
     physics::SurfaceProjection collision(body, pattern.faces, outfit.projected, outfit.velocity, outfit.state.view(),
-                                         .016f, .01f, .55f, pattern.segments);
+                                         .008f, .01f, .38f, pattern.segments);
+    collision.floorFriction = .75f;
     std::vector<glm::mat4> poses;
-    walk.sampleSubsteps(rig, 0, dt, 0, poses);
-    outfit.bind(rig, poses);
     uint64_t tick = 0;
     auto last = std::chrono::steady_clock::now();
     double remainder = 0;
@@ -800,21 +807,29 @@ void run(Device& device, Window* window, const Options& options) {
         last = now;
         DrawScope draw(&device);
         if (steps) {
-            walk.sampleSubsteps(rig, tick * dt - release, dt, steps, poses);
+            walk.sampleSubsteps(rig, tick * dt - walkStart, dt, steps, poses);
             body.prepare(draw->frameSlot(), jointPoses(poses, rig.joints().size()));
-            outfit.advance(device, *draw, collision, steps, poses);
+            outfit.advance(*draw, collision, tick, steps);
             tick += steps;
         }
         if (window) {
             if (steps)
                 display->update.record(*draw);
-            walk.record(*draw, std::max(0., tick * dt - release), rigs);
-            for (auto id : {display->background, model, display->cloth, display->belt})
-                graph->drawable(id)->draw(draw);
+            double seconds = std::max(0., tick * dt - walkStart);
+            walk.record(*draw, seconds, rigs);
+            // Keep orbit controls local to the walker. Track forward travel only.
+            const float travel = Walk::speed * Walk::gaitTime(seconds);
+            auto world = glm::translate(glm::mat4(1), glm::vec3(0, -travel, 0));
+            auto localView = graph->view<glm::mat4>();
+            graph->camera(glm::translate(localView, glm::vec3(0, travel, 0)));
+            graph->drawable(display->background)->draw(draw);
+            for (auto id : {model, display->cloth, display->belt})
+                graph->drawable(id)->draw(draw, world);
+            graph->camera(localView);
         } else {
             draw.submit()->wait();
-            if (frame == int(60 * hold) || frame == int(60 * release) - 1 || frame == options.frames)
-                outfit.report(device, pattern, frame);
+            if (frame == int(60 * settling) || frame == int(60 * walkStart) - 1 || frame == options.frames)
+                outfit.report(device, pattern, frame, body, std::span(poses).last(rig.joints().size()), options.check);
         }
     }
     device.waitIdle();

@@ -3505,6 +3505,31 @@ void main() { output_data.values[gl_GlobalInvocationID.x] = data.value; }
             self.assertGreater(height, .004)
             self.assertLessEqual(height, .005)
 
+    def test_surface_projection_floor_friction(self):
+        device = self._graphics_compute_device()
+        fields = physics.SDFCollection(device, [], 1)
+        fields.prepare(0, [[], []], floor_only=True)
+        old, velocity, predicted = (tensor.Tensor(device, (4, 3), host_visible=True) for _ in range(3))
+        projection = physics.SurfaceProjection(fields, [], old.view, velocity.view, predicted.view,
+                                               clearance=0., floor=0.)
+        self.assertEqual(projection.floor_friction, 0.)
+        # Relative speeds of 0.2 and 1 m/s with a 1 m/s normal approach.
+        # The first point sticks, the second slides, the third is airborne
+        # and the fourth hits the floor halfway through the step.
+        dt = .01
+        for vx, vy in ((0., 0.), (-.4, 1.4)):
+            projection.floor_velocity = (vx, vy)
+            for mu in (0., .5):
+                projection.floor_friction = mu
+                old.view.buffer.set_data(0, array("f", [0.] * 11 + [dt/2]))
+                trial = [vx+.2, vy, -1., vx+.6, vy+.8, -1., vx+.2, vy, 1., vx+.2, vy, -.5]
+                predicted.view.buffer.set_data(0, array("f", (dt*v for v in trial)))
+                projection.stage(0, 1, dt).run(device)
+                expected = [vx+max(0., .2-mu), vy, 0., vx+.6*(1-mu), vy+.8*(1-mu), 0., vx+.2, vy, 1.]
+                for buf, scale, last_x in ((velocity, 1., expected[0]), (old, dt, .5*(vx+.2+expected[0]))):
+                    for actual, speed in zip(struct.unpack("12f", buf.view.buffer.get_data()), expected+[last_x, vy, 0.]):
+                        self.assertAlmostEqual(actual, speed*scale, places=6)
+
     def test_surface_projection_spatial_fields(self):
         device = self._graphics_compute_device()
         grid = geom.SignedDistanceField((-.01, -.01, -.01), (3, 3, 3), .01,

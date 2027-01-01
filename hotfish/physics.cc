@@ -55,7 +55,7 @@ extern unsigned physics_kinematic_comp_spv_size;
 namespace hotfish::physics {
 
 ComputePipeline* surfaceSdfPipeline(ResourceGroup& resources) {
-    return resources.addComputePipeline(Shader(physics_surface_sdf_comp_spv_data, physics_surface_sdf_comp_spv_size), 9, 64);
+    return resources.addComputePipeline(Shader(physics_surface_sdf_comp_spv_data, physics_surface_sdf_comp_spv_size), 9, 76);
 }
 
 ComputePipeline* candidatePipeline(ResourceGroup& resources) {
@@ -68,8 +68,8 @@ ComputePipeline* particlePipeline(ResourceGroup& resources) {
 
 ComputePipeline* proximityPipeline(ResourceGroup& resources, bool emitPairs) {
     if (emitPairs)
-        return resources.addComputePipeline(Shader(physics_pairs_comp_spv_data, physics_pairs_comp_spv_size), 9, 80);
-    return resources.addComputePipeline(Shader(physics_proximity_comp_spv_data, physics_proximity_comp_spv_size), 9, 80);
+        return resources.addComputePipeline(Shader(physics_pairs_comp_spv_data, physics_pairs_comp_spv_size), 10, 84);
+    return resources.addComputePipeline(Shader(physics_proximity_comp_spv_data, physics_proximity_comp_spv_size), 10, 84);
 }
 
 ComputePipeline* pairAdjointPipeline(ResourceGroup& resources) {

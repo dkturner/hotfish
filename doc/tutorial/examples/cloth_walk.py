@@ -1,11 +1,11 @@
 # Copyright (c) 2026 David Turner
 # SPDX-License-Identifier: Apache-2.0
 
-"""The C++ cloth sample's four-key walk, shared by skinning and collision."""
+"""Walk cycles shared by skinning and collision."""
 
 from array import array
 from functools import lru_cache
-from math import cos, hypot, isclose, pi, sin
+from math import ceil, cos, hypot, isclose, pi, sin
 
 from hotfish import linalg, tensor
 
@@ -23,7 +23,17 @@ def joint_matrix(pose):
 class Walk:
     PERIOD = 1.05
 
-    def __init__(self, window, rigs):
+    RAMP = .7
+    SPEED = 1.4  # metres per second along -Y
+
+    @staticmethod
+    def gait_time(seconds):
+        """Integral of a smoothstep speed ramp, in seconds at full speed."""
+        u = min(1., max(0., seconds/Walk.RAMP))
+        return Walk.RAMP*u**3*(1-.5*u) + max(0., seconds-Walk.RAMP)
+
+    def __init__(self, window, rigs, *, travelling=False):
+        self.travelling = travelling
         self.rigs = rigs
         rig = rigs[0]
         self.parents = rig.joint_parents
@@ -37,7 +47,8 @@ class Walk:
             pose = rig.joint_pose(index)
             rest.append([*pose.translation, *pose.rotation, *pose.scale])
         self.rest_world = self.world_transforms(rest)
-        self.keys = [self.make_key(rest, self.rest_world, beat) for beat in range(4)]
+        count = 32 if travelling else 4
+        self.keys = [self.make_key(rest, self.rest_world, 4*i/count) for i in range(count)]
 
         self.shape = (len(self.names), 10)
         self.key_buffers = []
@@ -64,12 +75,12 @@ class Walk:
         lift = sin(pi * beat / 2)
         pose = [row.copy() for row in rest]
 
-        def bend(name, angle):
+        def bend(name, angle, direction=(1, 0, 0)):
             if name not in self.names:
                 return
             index = self.names.index(name)
-            # Express the scene's X axis in this joint's local coordinates.
-            local = linalg.inverse(rest_world[index]) * linalg.Vec4f(1, 0, 0, 0)
+            # Express a scene axis in this joint's local coordinates.
+            local = linalg.inverse(rest_world[index]) * linalg.Vec4f(*direction, 0)
             length = hypot(local.x, local.y, local.z)
             axis = linalg.Vec3f(local.x / length, local.y / length, local.z / length)
             rest_rotation = linalg.rotation_from_quaternion(linalg.Vec4f(*rest[index][3:7]))
@@ -79,8 +90,10 @@ class Walk:
                 rotation = -1.0 * rotation
             pose[index][3:7] = list(rotation)
 
-        bend("LeftUpLeg", -0.37 * stride + 0.16 * max(lift, 0))
-        bend("RightUpLeg", 0.37 * stride + 0.16 * max(-lift, 0))
+        # Bring the supporting foot under the pelvis at mid-stance.
+        stance = -.04 if self.travelling else .16
+        bend("LeftUpLeg", -0.37 * stride + stance * max(lift, 0))
+        bend("RightUpLeg", 0.37 * stride + stance * max(-lift, 0))
         bend("LeftLeg", 0.10 + 0.70 * max(-lift, 0))
         bend("RightLeg", 0.10 + 0.70 * max(lift, 0))
         bend("LeftFoot", -0.22 * max(-lift, 0))
@@ -92,14 +105,25 @@ class Walk:
         if "Hips" in self.names:
             hips = pose[self.names.index("Hips")]
             hips[0] += 0.028 * stride
-            hips[2] += 0.035 * abs(lift)
+            if self.travelling:
+                # Shift weight over the supporting leg, rise twice per stride
+                # and counter the pelvis rotation with the upper body.
+                hips[0] += .04 * lift
+                hips[1] += .026 * stride * lift
+                hips[2] += .04 * lift * lift
+                bend("Hips", -.11 * stride, (0, 0, 1))
+                bend("LowerBack", .18 * stride, (0, 0, 1))
+            else:
+                hips[2] += 0.035 * abs(lift)
         return pose
 
-    @staticmethod
-    def phase(seconds):
-        cycle = (seconds * 4 / Walk.PERIOD) % 4
+    def phase(self, seconds):
+        if self.travelling:
+            seconds = self.gait_time(seconds)
+        count = len(self.keys)
+        cycle = (seconds * count / self.PERIOD) % count
         beat = int(cycle)
-        return beat, (beat + 1) % 4, cycle - beat
+        return beat, (beat + 1) % count, cycle - beat
 
     def sample(self, seconds):
         first, second, blend = self.phase(seconds)
@@ -119,7 +143,10 @@ class Walk:
         def sample_phase(tick):
             return tuple(self.sample(tick * dt))
 
-        return lambda tick: sample_phase(tick % steps)
+        # Only the steady gait repeats. Keep acceleration out of the cache.
+        start = ceil(self.RAMP/dt) if self.travelling else 0
+        return lambda tick: (self.sample(tick*dt) if tick < start
+                             else sample_phase(start + (tick-start) % steps))
 
     def record(self, frame, seconds):
         first, second, blend = self.phase(seconds)

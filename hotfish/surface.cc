@@ -144,6 +144,11 @@ SurfaceIndex Surface::index(Tensor& t, float radius, uint32_t cap, float floor, 
     return {*this, t, radius, cap, floor, q};
 }
 
+SurfaceIndex Surface::index(Tensor& t, const std::vector<float>& radii, uint32_t cap, float floor,
+                            std::optional<float> q) {
+    return {*this, t, radii, cap, floor, q};
+}
+
 DAT::DAT(Mode m, float r) : mode(m), relaxation(r) {
     if (!(r > 0 && r < 1)) throw Error("DAT relaxation must lie strictly between zero and one");
 }
@@ -159,6 +164,24 @@ Expr Features::relative(Expr x) const { return sum(unsqueeze(weights, 2) * x[ver
 VertexBlock Features::accumulate(VertexBlock b, uint32_t n) const {
     auto w = unsqueeze(weights, 2), k = unsqueeze(unsqueeze(mollifier, 1), 2);
     return VertexBlock{k * w * unsqueeze(b.force, 1), k * w * w * unsqueeze(b.hessian, 1)}.scatter(vertices, n);
+}
+
+static float maxDiameter(const SurfaceTopology& s, const std::vector<float>& radii) {
+    if (radii.size() != s.counts[0] || radii.empty() ||
+        !std::all_of(radii.begin(), radii.end(), [](float r) { return r > 0 && std::isfinite(r); }))
+        throw Error("expected one finite positive radius per vertex");
+    return 2 * *std::max_element(radii.begin(), radii.end());
+}
+
+SurfaceIndex::SurfaceIndex(SurfaceTopology& s, Tensor& t, const std::vector<float>& radii, uint32_t cap, float floor,
+                           std::optional<float> q)
+    : SurfaceIndex(s, t, maxDiameter(s, radii), cap, floor, q) {
+    vertexRadii = data(s.resources, {s.counts[0]}, radii);
+}
+
+Expr SurfaceIndex::contactDistance(StreamGraph& g, const Features& f) const {
+    if (!vertexRadii) return radius;
+    return sum(abs(f.weights) * g.input(vertexRadii->view())[f.vertices], 1);
 }
 
 SurfaceIndex::SurfaceIndex(SurfaceTopology& s, Tensor& t, float rad, uint32_t cap, float floor, std::optional<float> q)
@@ -231,7 +254,10 @@ Sequence SurfaceIndex::query(Mode mode, Tensor* updates, Tensor* previous, std::
         std::array<float, 4> law;
         float floor;
         uint32_t pass, a, b, capacity, mode, pairs;
-        float relaxation;
+        union {
+            float relaxation;
+            uint32_t hasRadii;
+        };
     };
     static_assert(sizeof(Push) == 84);
     Sequence seq;
@@ -253,11 +279,16 @@ Sequence SurfaceIndex::query(Mode mode, Tensor* updates, Tensor* previous, std::
                pass == 3 ? 0u : cap,
                basic ? 0u : mode,
                pairCount,
-               dat ? dat->relaxation : 0.f};
+               {}};
+        if (dat && !basic) {
+            p.relaxation = dat->relaxation;
+        } else {
+            p.hasRadii = bool(vertexRadii);
+            bindings.push_back(vertexRadii ? bind(*vertexRadii) : unused);
+        }
         // Eight lanes cooperate on a query. All other passes use one lane per item.
         auto workgroups = [pass](uint32_t items) { return pass == 2 ? (items + 7) / 8 : groups(items); };
-        dispatch(seq, pipeline, bindings, workgroups(count[0]) + workgroups(count[1]) + (pass == 0 ? groups(n) : 0), p,
-                 dat && !basic ? 84 : 80);
+        dispatch(seq, pipeline, bindings, workgroups(count[0]) + workgroups(count[1]) + (pass == 0 ? groups(n) : 0), p);
     };
     if (mode != commitOnly) {
         if (cap) run(4, {1, 0}, {bind(state), unused, unused, unused, unused, unused, unused, unused, cached});
@@ -348,7 +379,7 @@ ContactPairs SurfaceIndex::contactBlocks(StreamGraph& g, Tensor& previous, float
     require(previous, {surface.counts[0], 3});
     auto result = pairs(g, capacity, true, true, true, true);
     auto features = result.read(g);
-    auto [block, normal, load] = barrier.response(features.delta, radius);
+    auto [block, normal, load] = barrier.response(features.delta, contactDistance(g, features));
     if (friction)
         block = block + friction->response(features.relative(g.input(state.view()) - g.input(previous.view())), normal,
                                            load, dt);
@@ -826,13 +857,19 @@ Sequence SurfaceProjection::stage(uint32_t slot, uint32_t step, float dt) const 
     auto& s = collection.slots.at(slot);
     positive(dt);
     if (!step || step >= s.steps) throw Error("expected a prepared pose step and positive dt");
+    if (!(floorFriction >= 0 && std::isfinite(floorFriction) &&
+          std::isfinite(floorVelocity[0]) && std::isfinite(floorVelocity[1])))
+        throw Error("expected nonnegative finite floor friction and finite floor velocity");
     struct Push {
         std::array<float, 8> bounds;
         uint32_t step, count, n;
         float dt;
         uint32_t pass;
         float clearance, floor, friction;
+        std::array<float, 2> floorVelocity;
+        float floorFriction;
     };
+    static_assert(sizeof(Push) == 76);
     uint32_t n = positions.shape()[0];
     Sequence seq;
     Push push{{-INFINITY, -INFINITY, -INFINITY, -INFINITY, INFINITY, INFINITY, INFINITY, INFINITY},
@@ -843,7 +880,9 @@ Sequence SurfaceProjection::stage(uint32_t slot, uint32_t step, float dt) const 
               0,
               clearance,
               floor,
-              friction};
+              friction,
+              floorVelocity,
+              floorFriction};
     if (!s.floorOnly && collection.region)
         for (int i = 0; i < 2; i++)
             for (int j = 0; j < 3; j++) push.bounds[4 * i + j] = (*collection.region)[i][j];

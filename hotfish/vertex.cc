@@ -77,9 +77,13 @@ NormalBarrier::NormalBarrier(float k) : stiffness(k) {
 }
 
 std::tuple<VertexBlock, Expr, Expr> NormalBarrier::response(Expr delta, float radius) const {
+    return response(delta, Expr(radius));
+}
+
+std::tuple<VertexBlock, Expr, Expr> NormalBarrier::response(Expr delta, Expr radius) const {
     auto distance = materialize(norm(delta, 1)), n = materialize(delta / maximum(row(distance), 1e-20f)),
          d = maximum(distance, 2e-6f);
-    float tau = radius / 2, k = stiffness * tau * tau;
+    auto tau = radius * .5f, k = stiffness * tau * tau;
     auto active = greater(distance, 0.f) * less(distance, radius);
     auto load = materialize(active * where(less(d, tau), k / d, stiffness * (radius - d)));
     auto curvature = active * where(less(d, tau), k / (d * d), stiffness);

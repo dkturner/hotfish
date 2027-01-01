@@ -9,10 +9,12 @@
 
 namespace cloth_demo {
 
-// The renderer and the collision fields interpolate the same four poses.
+// The renderer and the collision fields interpolate the same poses.
 class Walk {
 public:
-    Walk(hotfish::ResourceGroup& resources, hotfish::scene::Rig& rig);
+    static constexpr double ramp = .7, speed = 1.4;
+    static double gaitTime(double seconds);
+    Walk(hotfish::ResourceGroup& resources, hotfish::scene::Rig& rig, bool travelling = false);
     void sampleSubsteps(const hotfish::scene::Rig& rig, double start, double dt, uint32_t substeps,
                         std::vector<glm::mat4>& transforms) const;
     void record(hotfish::DrawContext& frame, double seconds, std::span<hotfish::scene::Rig* const> rigs);
@@ -23,7 +25,8 @@ private:
     std::vector<hotfish::tensor::Tensor> keys;
     std::vector<std::vector<hotfish::scene::JointPose>> hostKeys;
 
-    static std::pair<unsigned, float> phase(double seconds);
+    bool travelling;
+    std::pair<unsigned, float> phase(double seconds) const;
     static hotfish::tensor::Program makeProgram(hotfish::ResourceGroup& resources, const hotfish::tensor::Shape& shape);
 };
 

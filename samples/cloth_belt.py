@@ -1,16 +1,18 @@
 # Copyright (c) 2026 David Turner
 # SPDX-License-Identifier: Apache-2.0
 
-"""Drape a B-spline poncho, pull the two ends of a reef knot and release the belt.
+"""Drape a B-spline poncho and cinch an elastic rope belt without pins.
 
 Drag to orbit. The cloth and the Cosserat rope share a single contact
-index. The character follows the walk cycle once the belt is tied.
+index. The pre-threaded knot tightens as the strand relaxes. The walk
+starts after the garment settles. The camera follows forward travel
+while leaving the hip sway and swinging rope ends visible.
 """
 
 import argparse
-from array import array
 from itertools import chain
 from math import cos, dist, isfinite, pi, sin
+from statistics import median_high
 from time import perf_counter
 
 from hotfish import direct, geom, linalg, physics, pyscene, tensor
@@ -27,7 +29,7 @@ EYE, TARGET = (.62, -2.82, 1.34), (0, -.05, .99)
 SWEEPS = 3
 RADIUS = .009
 SHOULDER = .40
-HOLD, RELEASE = .32, 1.10
+SETTLING, WALK_START = .4, 1.10
 
 
 def garment():
@@ -77,11 +79,11 @@ def cutting_pattern(panel, back):
         row = h-1-j if back else j
         for i in range(w):
             u = 2*i/(w-1)-1
-            width = .31+.136*max(0., 1-row/11)+(SHOULDER-.31)*min(1., max(0., (row-11)/7))
-            y = .038*min(row, 18)+.061*max(0, row-18)
-            y -= .105*max(0., 1-4*u*u)*max(0., (row-18)/5)
-            y -= .038*18+.061*5
-            y += .055*u*u*min(1., (h-1-row)/5)  # Taper the sleeve edge.
+            width = .26+.186*max(0., 1-row/11)+(.35-.26)*min(1., max(0., (row-11)/7))
+            y = .038*min(row, 18)+.052*max(0, row-18)
+            y -= .086*max(0., 1-4*u*u)*max(0., (row-18)/5)
+            y -= .038*18+.052*5
+            y += .065*u*u*min(1., (h-1-row)/5)  # Taper the sleeve edge.
             points.append((width*u, -y if back else y, 0.))
     return geom.BSplineSurface(points, panel.knots_u, panel.knots_v, panel.degree)
 
@@ -103,6 +105,7 @@ class ContactGrid:
     def __init__(self, device, panels, mapping, resolution=(25, 33), patterns=None):
         w, h = resolution
         self.points, self.faces, self.bases = [], [], []
+        self.shoulders = ([], [])
         grid, rest = [], []
         for side, panel in enumerate(panels):
             pattern = patterns[side] if patterns else panel
@@ -121,6 +124,8 @@ class ContactGrid:
                         grid.append(len(self.points))
                         self.points.append(point)
                         samples.append(uv)
+                    if (j if side else h-j) <= 4 and min(i, w-i) <= 4:
+                        self.shoulders[i > w/2].append(grid[-1])
                     if i and j:
                         c = len(grid)-1
                         a, b, d = c-w-2, c-w-1, c-1
@@ -235,7 +240,7 @@ def belt():
     def append(point, waist):
         x, d, z = point
         points.append(point)
-        tight.append((.51*x, .51*(d+.233)-.233, z) if waist else (.63*x, .82*d-.09, .81*z))
+        tight.append((.53*x, .53*(d+.233)-.233, z) if waist else (.71*x, .86*d-.09, .9*z))
         on_waist.append(waist)
 
     for i, (a, b) in enumerate(zip(curve, curve[1:])):
@@ -255,7 +260,6 @@ def belt():
 
 class Outfit:
     def __init__(self, device, refinement=1, contact=(25, 33), render=(45, 72)):
-        self.device = device
         cloth, panels, mapping = garment()
         patterns = [cutting_pattern(panel, side) for side, panel in enumerate(panels)]
         if refinement > 1:
@@ -275,6 +279,7 @@ class Outfit:
         self.panels, self.mapping = panels, mapping
         grid = ContactGrid(device, panels, mapping, contact, patterns)
         self.faces = grid.faces
+        self.shoulders = grid.shoulders
         k = len(cloth)
         rope, tight, waist = belt()
         self.waist = waist
@@ -283,7 +288,6 @@ class Outfit:
         self.nc = nc
         shape = (n, 3)
         self.segments = [(i, i+1) for i in range(nc, n-1)]
-        rope_start = upload(device, (nr, 3), chain.from_iterable(rope))
         self.positions = upload(device, shape, chain.from_iterable(points))
         self.velocity = upload(device, shape, [0.]*(3*n))
         current, projected = (tensor.Tensor(device, shape) for _ in range(2))
@@ -291,9 +295,9 @@ class Outfit:
         self.current = current
         self.clock = upload(device, (1,), [0.])
         surface = physics.Surface(device, points, self.faces, segments=self.segments)
-        index = surface.index(current, radius=2*RADIUS, query_radius=.046)
+        index = surface.index(current, radii=[.003]*nc + [RADIUS]*nr, query_radius=.046)
         self.index = index
-        self.rods = physics.Rods(device, tight, stretch=105., bend=.00009, density=.026)
+        self.rods = physics.Rods(device, tight, stretch=70., bend=.00009, density=.026)
         self.rods.set_pose(rope)
         panel_ids = grid.mapping
         self.control_x = upload(device, (k, 3), chain.from_iterable(cloth))
@@ -314,7 +318,6 @@ class Outfit:
         # For matching clamped knots, C1 means a - 2b + c = 0 across
         # each welded triple. Project in the lumped mass metric.
         self.seams, factors, groups = [], [], list(range(k))
-        self.anchors, pin_ids, springs = [], [], []
         for i in range(w):
             a, b, c = mapping[start-2*w+i], mapping[start-w+i], mapping[start+w+i]
             if b == mapping[start+i]:
@@ -322,65 +325,35 @@ class Outfit:
                 denom = 1/masses[a]+4/masses[b]+1/masses[c]
                 factors.extend([1/masses[a]/denom, -2/masses[b]/denom, 1/masses[c]/denom])
                 groups[a] = groups[c] = b
-            for idx in (b, mapping[start+i]):
-                x, y, z = cloth[idx]
-                u = abs(x-CENTER[0])/SHOULDER
-                # Support the collar, leaving the outer shoulders free to drape.
-                weight = .58*max(0., 1-abs(u-.375)/.25)
-                if weight == 0:
-                    continue
-                self.anchors.append(("Neck", linalg.Vec4f(x, y, z-.047, 1)))
-                # Line spring (N/m²) integrated over this control's knot support.
-                length = 2*SHOULDER*(panels[0].knots_u[i+3]-panels[0].knots_u[i])/3
-                springs.append(DT**2*450*length*weight/(1-weight))
-                pin_ids.append(idx)
         count = len(self.seams)
         seam_ids = upload(device, (count*3,), chain.from_iterable(self.seams), "I")
         factors = upload(device, (count, 3, 1), factors)
         groups = upload(device, (k,), groups, "I")
-        pin_count = len(pin_ids)
-        pins = upload(device, (pin_count,), pin_ids, "I")
-        stiffness = upload(device, (pin_count, 1, 1), springs)
-        self.targets = tensor.Tensor(device, (pin_count, 3))
-        src = tensor.input("anchors", [pin_count, 3])
-        self.copy_targets = tensor.compile(device, [src], [src])
-        self.uploads = {}
         target = tensor.Tensor(device, (k, 3))
         rope_target = tensor.Tensor(device, (nr, 3))
         rope_blocks = tensor.Tensor(device, (nr, 3, 3))
         rope_step = self.rods.position_sweep(rope_target, DT, blocks=rope_blocks)
         rotate = self.rods.orientation_sweep()
         basis = upload(device, (3, 3), [1, 0, 0, 0, 1, 0, 0, 0, 1])
-        controls = [(.035, .035, .08) if w else (0., 0., 0.) for w in waist]
-        controls[0] = controls[-1] = (.35, .35, .35)
-        grip = upload(device, (nr, 3), chain.from_iterable(controls))
-        offsets = [tuple(y-x for x, y in zip(a, b)) for a, b in zip(rope, tight)]
-        offsets[0], offsets[-1] = (-.235, .055, .34), (.27, .055, .365)
-        pull = upload(device, (nr, 3), chain.from_iterable(offsets))
-
         graph = tensor.StreamGraph(device)
         x, v = graph.input(self.positions), graph.input(self.velocity)
         old = graph.input(self.control_x)
         # Integrate linear air resistance (N s/m³) per unit area.
-        gravity = 9.81*DT*graph.input(basis)[2]
+        # Integrate in a translating frame to keep coordinates near the SDFs.
+        # The frame accelerates along -Y during the smooth start to the walk.
+        u = tensor.minimum(1., tensor.maximum(0., (graph.input(self.clock)-WALK_START)/Walk.RAMP))
+        acceleration = (6*Walk.SPEED/Walk.RAMP)*u*(1-u)
+        kick = DT*(acceleration*graph.input(basis)[1] - 9.81*graph.input(basis)[2])
         drag = 1+DT*3.5/material.area_density
-        graph.output(old + DT*(graph.input(control_v)-gravity)/drag, target)
+        graph.output(old + DT*(graph.input(control_v)+kick)/drag, target)
         rows = graph.input(rope_ids)
-        goal = x[rows] + DT*(v[rows]-gravity)/(1+DT*2.)
+        # Dissipate the initial elastic recoil without prescribing any positions.
+        damping = 2 + 65*tensor.maximum(0., 1-graph.input(self.clock)/SETTLING)
+        goal = x[rows] + DT*(v[rows]+kick)/(1+DT*damping)
         graph.output(old, accepted)
         graph.output(x, current)
         graph.output(goal, rope_target)
         graph.output(graph.input(self.clock)+DT, self.clock)
-
-        def hold(g, proposed):
-            # Fade the full grip to light waist support and a pull on the tips.
-            # At release all weights drop to zero, including the waist.
-            time = g.input(self.clock)
-            u = tensor.maximum(0., tensor.minimum(1., (time-HOLD)/(RELEASE-HOLD)))
-            support = tensor.maximum(0., 1.-3*u)
-            mask = tensor.minimum(1., 4*(1-u))*tensor.maximum(support, g.input(grip))
-            handle = g.input(rope_start) + (u*u*(3-2*u))*g.input(pull)
-            return proposed + mask*(handle-proposed)
 
         def move(g, candidate, strand_goal):
             dist2 = g.input(index.squared_distances)
@@ -399,23 +372,22 @@ class Outfit:
         graph.stage(index.bounds())
         # Start with inertial transport. Gravity enters through the residual
         # so an equilibrium remains fixed even with a finite sweep budget.
-        # Start touching strands at rest so the first sweep can find sticking
-        # friction. Blend back to free flight over the next few millimetres.
+        # Warm-start sticking contacts with the strand's mean velocity.
+        # This preserves translation even for close links inside the knot.
+        # All links retain their individual inertial targets in the solve.
         gap2 = graph.input(index.squared_distances)[rows] - (2*RADIUS)**2
         flight = tensor.minimum(1., tensor.maximum(0., gap2/.00015))
-        prediction = x[rows] + flight[:, None]*(goal - x[rows])
-        move(graph, old + DT*graph.input(control_v)/drag, hold(graph, prediction))
+        drift = x[rows] + (DT/nr)*tensor.sum(v[rows], 0)
+        prediction = drift + flight[:, None]*(goal - drift)
+        move(graph, old + DT*graph.input(control_v)/drag, prediction)
         self.begin = graph.compile()
 
         step = tensor.StreamGraph(device)
-        step.stage(index.contacts(self.positions, DT, physics.NormalBarrier(2300), physics.Coulomb(1.2, .003)))
+        step.stage(index.contacts(self.positions, DT, physics.NormalBarrier(3400), physics.Coulomb(.75, .008)))
         p = step.input(accepted)
         # Assemble physical blocks on shared rows. The shell solve applies
         # stiffness across every overlapping basis function in both panels.
-        pin = step.input(pins)
-        tension = physics.inertia_block(p[pin], step.input(self.targets)).packed()*step.input(stiffness)
-        blocks = tensor.scatter_sum(pin, tension, k)
-        blocks = blocks + grid.transpose(step, step.input(index.blocks)[step.input(cloth_ids)])
+        blocks = grid.transpose(step, step.input(index.blocks)[step.input(cloth_ids)])
         inertia = physics.inertia_block(p, step.input(target), drag)
         blocks = blocks + inertia.packed()*step.input(mass)
         external = physics.VertexBlock.unpack(tensor.materialize(blocks))
@@ -425,7 +397,7 @@ class Outfit:
         step.output(step.input(index.blocks)[rows], rope_blocks)
         step.stage(rope_step)
         strand = step.input(current)[rows]
-        move(step, p + .35*delta, hold(step, strand + .8*(step.input(self.rods.positions)-strand)))
+        move(step, p + .35*delta, strand + .8*(step.input(self.rods.positions)-strand))
         step.output(step.input(current)[step.input(rope_ids)], self.rods.positions)
         step.stage(rotate)
         step.output(step.input(self.positions), projected)
@@ -446,9 +418,16 @@ class Outfit:
         required = graph.snapshot((body-before)[rows])
         change = graph.snapshot(grid.correction(graph, required))
         achieved = grid.sample(graph, change)
-        ratio = tensor.sum(achieved*required, 1)/tensor.maximum(tensor.sum(required*required, 1), 1e-20)
+        depth2 = tensor.sum(required*required, 1)
+        ratio = tensor.sum(achieved*required, 1)/tensor.maximum(depth2, 1e-20)
         unmet = required*tensor.maximum(0., 1-ratio)[:, None]
-        change = graph.snapshot(change + grid.correction(graph, unmet))
+        # Normalize the residual by contacting area. Cap the amplification
+        # for controls with only a sliver of support in contact.
+        active = tensor.greater(depth2, 0.)[:, None]
+        area = graph.input(grid.areas)
+        support = grid.transpose(graph, active*area)
+        residual = grid.transpose(graph, unmet*area)/tensor.maximum(.15*graph.input(grid.control_areas), support)
+        change = graph.snapshot(change + residual)
         move(graph, old_q+change, body[rope_rows])
 
         def reached(actual, requested):
@@ -471,29 +450,21 @@ class Outfit:
         self.uv, self.triangles, self.cloth, self.normals, self.shade = sample_panels(
             device, panels, self.control_x, panel_ids, render)
 
-    def attach(self, device, fields, walk):
-        initial = walk.sample(0.)
-        self.local = []
-        for name, point in self.anchors:
-            bone = walk.names.index(name)
-            self.local.append((bone, linalg.inverse(initial[bone])*point))
+    def set_body(self, device, fields):
         collection = physics.SDFCollection(device, fields, MAX_STEPS, region=((-1., -1., .2), (1., 1., 2.)))
         self.body = physics.SurfaceProjection(collection, self.faces, self.projected.view,
                                               self.velocity.view, self.current.view, segments=self.segments,
-                                              clearance=.016, friction=.55, floor=.01)
+                                              clearance=.008, friction=.38, floor=.01)
+        self.body.floor_friction = .75
 
     def advance(self, frame, sample, tick, steps):
         slot = frame.frame_slot()
-        poses = [sample(max(0, tick+i-round(RELEASE/DT))) for i in range(steps+1)]
+        poses = [sample(max(0, tick+i-round(WALK_START/DT))) for i in range(steps+1)]
         self.body.prepare(slot, poses)
         for i in range(steps):
-            # Do not overwrite targets for earlier substeps or frames in flight.
-            if (slot, i) not in self.uploads:
-                self.uploads[slot, i] = tensor.Tensor(self.device, self.targets.view.shape, host_visible=True)
-            src = self.uploads[slot, i].view
-            targets = (poses[i+1][bone]*p for bone, p in self.local)
-            src.buffer.set_data(0, array("f", (v[c] for v in targets for c in range(3))))
-            self.copy_targets.record(frame, [src], [self.targets.view])
+            # A stationary floor moves along +Y in the walker's frame.
+            t = (tick+i)*DT-WALK_START
+            self.body.floor_velocity = (0., Walk.SPEED*(Walk.gait_time(t+DT)-Walk.gait_time(t))/DT)
             self.begin.record(frame)
             for _ in range(SWEEPS):
                 self.sweep.record(frame)
@@ -542,12 +513,33 @@ def scene_graph(device, outfit, target=None):
     renderer = builder.create(device, device.add_render_pass(target)) if target else builder.create(device)
     renderer.camera(EYE, TARGET)
     rigs = [renderer.rig(person, i) for i in range(renderer.rig_count(person))]
-    walk = Walk(device, rigs)
-    outfit.attach(device, read_fields(FIELDS, rigs[0]), walk)
+    walk = Walk(device, rigs, travelling=True)
+    outfit.set_body(device, read_fields(FIELDS, rigs[0]))
     return renderer, walk, update, [renderer.drawable(i) for i in (background, person, cloth, rope)]
 
 
-def headless(frames, adapter="", validation=False):
+def fit_gaps(outfit, data, pose):
+    """Measure shoulder and belt clearance against the current bone grids."""
+    fields = [(linalg.inverse(pose[f.joint]), f.grid) for f in outfit.body.collection.fields]
+
+    def distance(point):
+        best = float("inf")
+        world = linalg.Vec4f(*point, 1.)
+        for inverse, grid in fields:
+            local = tuple(inverse*world)[:3]
+            if all(0 <= x-o <= (n-1)*grid.voxel_size for x, o, n in zip(local, grid.origin, grid.size)):
+                best = min(best, grid.sample(local)[0])
+        return best
+
+    gap = max(median_high(distance(data[3*i:3*i+3]) for i in side) for side in outfit.shoulders)
+    rope = data[3*outfit.nc:]
+    band = [rope[3*i:3*i+3] for i, waist in enumerate(outfit.waist) if waist]
+    midpoints = [tuple((x+y)/2 for x, y in zip(a, b)) for a, b in zip(band, band[1:])]
+    belt = [distance(p) for p in band + midpoints]
+    return gap, median_high(belt), min(belt)
+
+
+def headless(frames, adapter="", validation=False, check=False):
     device = direct.Device(graphics=True, adapter=adapter, validation=validation)
     outfit = Outfit(device)
     renderer, walk, _, _ = scene_graph(device, outfit, device.allocate_image(64, 64))
@@ -566,7 +558,7 @@ def headless(frames, adapter="", validation=False):
         frame = device.draw_context()
         outfit.advance(frame, sample, i*steps, steps)
         frame.submit().wait()
-        if i+1 not in (int(60*HOLD), int(60*RELEASE)-1, frames):
+        if i+1 not in (int(60*SETTLING), int(60*WALK_START)-1, frames):
             continue
         read.run(device)
         data = memoryview(positions.view.buffer.get_data()).cast("f")
@@ -588,27 +580,53 @@ def headless(frames, adapter="", validation=False):
             mixed += lo < outfit.nc <= hi
             knot += outfit.nc <= lo < first and last <= hi
         seconds = (i+1)/60
-        phase = "hold" if seconds < HOLD else "pull" if seconds < RELEASE else "free"
+        phase = "settle" if seconds < WALK_START else "walk"
+        pose = sample(max(0, (i+1)*steps-round(WALK_START/DT)))
+        shoulder, belt, minimum = fit_gaps(outfit, data, pose)
+        height = sum(waist)/len(waist)
         print(f"{seconds:.2f} s · {phase} · end span {dist(rope[:3], rope[-3:]):.3f} m · "
-              f"waist height {sum(waist)/len(waist):.3f} m · {mixed} cloth–rope contacts · "
-              f"{knot} knot contacts", flush=True)
+              f"waist height {height:.3f} m · {mixed} cloth–rope contacts · {knot} knot contacts · "
+              f"shoulder gap {1000*shoulder:.3f} mm · belt centre {1000*belt:.3f} mm from body", flush=True)
+        if check and seconds >= WALK_START:
+            if not mixed or not knot or not 1.13 <= height <= 1.30:
+                raise ArithmeticError("belt lost contact or slipped off the waist")
+            if shoulder > .022 or belt > .033 or minimum < RADIUS:
+                raise ArithmeticError("poor fit at the shoulders or waist")
+
+
+def draw_walk(frame, renderer, local_view, walk, nodes, seconds):
+    """Follow forward travel while keeping hip sway visible in the frame."""
+    walk.record(frame, seconds)
+    travel = Walk.SPEED*Walk.gait_time(seconds)
+    # Track only forward travel. Keep the orbit in local coordinates
+    # so dragging, zooming and panning stay relative to the walker.
+    view = linalg.Mat4f(*(linalg.Vec4f(*column) for column in local_view))
+    view[3] = view[3] + travel*view[1]
+    renderer.camera(view)
+    world = linalg.translation(linalg.Vec3f(0, -travel, 0))
+    nodes[0].draw(frame)
+    for node in nodes[1:]:
+        node.draw(frame, world)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--headless", action="store_true", help="Report contact and belt motion without a window")
+    parser.add_argument("--check", action="store_true", help="Check the fit during a headless walk")
     parser.add_argument("--adapter", default="", help="Vulkan adapter UUID")
     parser.add_argument("--validation", action="store_true", help="Enable Vulkan validation")
     parser.add_argument("--frames", type=int, help="Run at 60 Hz for a fixed number of frames")
     args = parser.parse_args()
     if args.frames is not None and args.frames < 1:
         parser.error("expected a positive frame count")
-    if args.headless:
-        headless(args.frames or 150, args.adapter, args.validation)
+    if args.check and args.frames is not None and args.frames <= int(60*WALK_START):
+        parser.error("--check needs at least one walking frame")
+    if args.headless or args.check:
+        headless(args.frames or 150, args.adapter, args.validation, args.check)
         return
 
     flags = {"flags": direct.WindowCreateFlags.ENABLE_VALIDATION} if args.validation else {}
-    window = direct.Window(title="Hotfish · Poncho and rope belt", width=1000, height=850, adapter=args.adapter, **flags)
+    window = direct.Window(title="Hotfish | Poncho and rope belt", width=1000, height=850, adapter=args.adapter, **flags)
     outfit = Outfit(window)
     renderer, walk, update, nodes = scene_graph(window, outfit)
     orbit = pyscene.OrbitControl(renderer, dist(EYE, TARGET))
@@ -619,6 +637,7 @@ def main():
         while not window.should_close() and (args.frames is None or shown < args.frames):
             window.poll_events()
             orbit.update()
+            local_view = renderer.view()
             now = perf_counter()
             elapsed = 1/60 if args.frames or not shown else now-last
             last = now
@@ -631,9 +650,8 @@ def main():
                     tick += steps
                     outfit.shade.record(frame)
                     update.record(frame)
-                walk.record(frame, max(0., tick*DT-RELEASE))
-                for node in nodes:
-                    node.draw(frame)
+                draw_walk(frame, renderer, local_view, walk, nodes, max(0., tick*DT-WALK_START))
+            renderer.camera(local_view)
             shown += 1
     finally:
         window.wait_idle()

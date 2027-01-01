@@ -25,7 +25,8 @@ void bindVertex(py::module_& m) {
                               "Quadratic repulsion with a logarithmic barrier below half the radius.")
         .def(py::init<float>(), "stiffness"_a)
         .def_readonly("stiffness", &NormalBarrier::stiffness)
-        .def("response", &NormalBarrier::response, "delta"_a, "radius"_a);
+        .def("response", py::overload_cast<tensor::Expr, float>(&NormalBarrier::response, py::const_), "delta"_a, "radius"_a)
+        .def("response", py::overload_cast<tensor::Expr, tensor::Expr>(&NormalBarrier::response, py::const_), "delta"_a, "radius"_a);
     py::class_<Coulomb>(m, "Coulomb", "Regularized friction with frozen normal and load.")
         .def(py::init<float, float>(), "coefficient"_a, "speed"_a)
         .def_readonly("coefficient", &Coulomb::coefficient)

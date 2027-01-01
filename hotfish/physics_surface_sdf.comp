@@ -32,6 +32,8 @@ layout(push_constant) uniform Step {
     float clearance;
     float floorClearance;
     float friction;
+    vec2 floorVelocity;
+    float floorFriction;
 } params;
 
 #include "sdf_sampling.glsl"
@@ -196,6 +198,19 @@ void main() {
     }
 
     if (point.z < params.floorClearance) {
+        // Friction opposes slip in the floor's frame. Correct the trial
+        // displacement as well as the velocity so a resting point sticks
+        // through subsequent sweeps of the same time step.
+        if (params.floorFriction > 0.0 && velocity.z < 0.0) {
+            vec2 slip = velocity.xy - params.floorVelocity;
+            float limit = -params.floorFriction * velocity.z;
+            vec2 change = -min(1.0, limit / max(length(slip), 1e-6)) * slip;
+            // A point arriving from above only slides for the part of
+            // the step after impact.
+            float duration = min(params.dt, (params.floorClearance - point.z) / -velocity.z);
+            point.xy += duration * change;
+            velocity.xy += change;
+        }
         point.z = params.floorClearance;
         velocity.z = max(0.0, velocity.z);
     }

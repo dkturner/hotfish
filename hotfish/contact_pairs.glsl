@@ -25,7 +25,8 @@ bool considerContact(uvec4 ids, vec4 weights, vec3 delta, float squared) {
 }
 
 void addContact(uvec4 ids, vec4 weights, vec3 delta, float squared, float mollifier) {
-    emitPair(ids, weights, delta, mollifier);
+    float radius = contactDistance(ids, weights);
+    if (squared < radius * radius) emitPair(ids, weights, delta, mollifier);
 }
 
 void resetOutput(uint vertex) {

@@ -5,6 +5,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <glm/gtc/type_ptr.hpp>
+#include <algorithm>
 #include <numbers>
 
 namespace cloth_demo {
@@ -39,26 +40,29 @@ std::vector<glm::mat4> restTransforms(const Rig& rig) {
 
 }  // namespace
 
-Walk::Walk(ResourceGroup& resources, Rig& rig)
-    : shape{static_cast<uint32_t>(rig.joints().size()), 10}, program(makeProgram(resources, shape)) {
+Walk::Walk(ResourceGroup& resources, Rig& rig, bool travelling)
+    : shape{static_cast<uint32_t>(rig.joints().size()), 10}, program(makeProgram(resources, shape)),
+      travelling(travelling) {
     const auto rest = restTransforms(rig);
     constexpr float pi = std::numbers::pi_v<float>;
-    for (int beat = 0; beat < 4; ++beat) {
-        const float phase = pi * beat / 2;
+    const int count = travelling ? 32 : 4;
+    for (int beat = 0; beat < count; ++beat) {
+        const float phase = 2 * pi * beat / count;
         const float stride = std::cos(phase);
         const float lift = std::sin(phase);
         std::vector<JointPose> pose;
         for (const auto& joint : rig.joints())
             pose.push_back(joint.restPose);
-        auto bend = [&](std::string_view name, float angle) {
+        auto bend = [&](std::string_view name, float angle, glm::vec3 direction = {1, 0, 0}) {
             const auto joint = rig.jointIndex(name);
             auto& q = pose[joint].rotation;
-            const auto axis = glm::normalize(glm::inverse(glm::mat3(rest[joint])) * glm::vec3(1, 0, 0));
+            const auto axis = glm::normalize(glm::inverse(glm::mat3(rest[joint])) * direction);
             const auto rotation = glm::normalize(glm::quat(q[3], q[0], q[1], q[2]) * glm::angleAxis(angle, axis));
             q = {rotation.x, rotation.y, rotation.z, rotation.w};
         };
-        bend("LeftUpLeg", -0.37f * stride + 0.16f * std::max(lift, 0.0f));
-        bend("RightUpLeg", 0.37f * stride + 0.16f * std::max(-lift, 0.0f));
+        const float stance = travelling ? -.04f : .16f;
+        bend("LeftUpLeg", -0.37f * stride + stance * std::max(lift, 0.0f));
+        bend("RightUpLeg", 0.37f * stride + stance * std::max(-lift, 0.0f));
         bend("LeftLeg", 0.10f + 0.70f * std::max(-lift, 0.0f));
         bend("RightLeg", 0.10f + 0.70f * std::max(lift, 0.0f));
         bend("LeftFoot", -0.22f * std::max(-lift, 0.0f));
@@ -69,7 +73,16 @@ Walk::Walk(ResourceGroup& resources, Rig& rig)
         bend("RightForeArm", -0.20f + 0.10f * stride);
         auto& hips = pose[rig.jointIndex("Hips")].translation;
         hips[0] += 0.028f * stride;
-        hips[2] += 0.035f * std::abs(lift);
+        if (travelling) {
+            // Shift weight onto the supporting leg and counter-rotate the upper body.
+            hips[0] += .04f * lift;
+            hips[1] += .026f * stride * lift;
+            hips[2] += .04f * lift * lift;
+            bend("Hips", -.11f * stride, {0, 0, 1});
+            bend("LowerBack", .18f * stride, {0, 0, 1});
+        } else {
+            hips[2] += .035f * std::abs(lift);
+        }
         auto& key = keys.emplace_back(resources, shape);
         key.view().region().buffer->setData(pose.begin(), pose.end());
         hostKeys.push_back(std::move(pose));
@@ -85,7 +98,7 @@ void Walk::sampleSubsteps(const Rig& rig, double start, double dt, uint32_t subs
     for (uint32_t step = 0; step <= substeps; ++step) {
         const auto [beat, blend] = phase(std::max(0.0, start + step * dt));
         const auto& a = hostKeys[beat];
-        const auto& b = hostKeys[(beat + 1) % 4];
+        const auto& b = hostKeys[(beat + 1) % hostKeys.size()];
         auto interpolate = [blend](auto& result, const auto& lhs, const auto& rhs) {
             for (size_t i = 0; i < result.size(); ++i)
                 result[i] = lhs[i] + blend * (rhs[i] - lhs[i]);
@@ -101,7 +114,7 @@ void Walk::sampleSubsteps(const Rig& rig, double start, double dt, uint32_t subs
 
 void Walk::record(DrawContext& frame, double seconds, std::span<Rig* const> rigs) {
     const auto [beat, blend] = phase(seconds);
-    const std::array<tensor::Argument, 3> inputs{keys[beat].view(), keys[(beat + 1) % 4].view(), blend};
+    const std::array<tensor::Argument, 3> inputs{keys[beat].view(), keys[(beat + 1) % keys.size()].view(), blend};
     // All six meshes bind to the same Blender skeleton, each in its own mesh space.
     for (auto* rig : rigs) {
         const auto target = rig->poseAnimation().beginWrite(&frame);
@@ -110,8 +123,16 @@ void Walk::record(DrawContext& frame, double seconds, std::span<Rig* const> rigs
     }
 }
 
-std::pair<unsigned, float> Walk::phase(double seconds) {
-    const double cycle = std::fmod(seconds * 4.0 / 1.05, 4.0);
+double Walk::gaitTime(double seconds) {
+    // Integral of a smoothstep speed ramp, in seconds at full speed.
+    double u = std::clamp(seconds / ramp, 0., 1.);
+    return ramp * u * u * u * (1 - .5 * u) + std::max(0., seconds - ramp);
+}
+
+std::pair<unsigned, float> Walk::phase(double seconds) const {
+    if (travelling) seconds = gaitTime(seconds);
+    const double count = keys.size();
+    const double cycle = std::fmod(seconds * count / 1.05, count);
     const auto beat = static_cast<unsigned>(cycle);
     return {beat, static_cast<float>(cycle - beat)};
 }

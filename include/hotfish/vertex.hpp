@@ -14,6 +14,7 @@ struct NormalBarrier {
     float stiffness;
     explicit HOTFISH_PUBLIC NormalBarrier(float stiffness);
     HOTFISH_PUBLIC std::tuple<VertexBlock, tensor::Expr, tensor::Expr> response(tensor::Expr delta, float radius) const;
+    HOTFISH_PUBLIC std::tuple<VertexBlock, tensor::Expr, tensor::Expr> response(tensor::Expr delta, tensor::Expr radius) const;
 };
 
 struct Coulomb {

@@ -12,7 +12,7 @@ from time import perf_counter
 
 import numpy as np
 
-from cloth_belt import DT, RELEASE, Outfit, direct, scene_graph, tensor
+from cloth_belt import DT, WALK_START, Outfit, direct, scene_graph, tensor
 
 
 # Knot refinement, collision intervals, shading intervals, comparison case.
@@ -89,7 +89,7 @@ def run(case, frames, output):
     graph.output(graph.input(outfit.control_x), host)
     graph.compile().run(device)
     q = np.frombuffer(host.view.buffer.get_data(), np.float32).reshape(-1, 3)
-    metrics = measure(outfit, q, sample(max(0, frames*steps-round(RELEASE/DT))))
+    metrics = measure(outfit, q, sample(max(0, frames*steps-round(WALK_START/DT))))
     np.savez(output, **metrics, adapter=device.adapter.name, controls=len(q), control_positions=q, mass=outfit.mass,
              samples=outfit.nc, vertices=len(outfit.uv), ms=np.median(times), rss=rss)
 

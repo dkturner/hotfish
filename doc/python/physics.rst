@@ -1419,6 +1419,15 @@ distances, capped at the squared search radius. By default, pairs up to
 2.5 times the force radius constrain motion, even when they contribute no
 force. Set `query_radius` on `surface.index()` to change this range.
 
+For mixed thicknesses, supply ``radii`` with one finite positive radius
+per vertex in metres. At a closest pair, the solver interpolates each
+side's radius using its barycentric weights and adds the two values.
+It freezes these weights during each local solve. For this form,
+``index.radius`` is twice the largest vertex radius, the minimum allowed
+search radius. For the scalar form, ``radius`` remains the contact
+distance for every pair. Both forms use geometric distances for
+motion bounds and raw pair queries.
+
 For the fused contact response, integer accumulators sum float32 terms
 independently of the order in which GPU threads encounter contacts.
 This uses 396 bytes of scratch space per vertex. If the total would
@@ -1433,7 +1442,7 @@ large pair buffer.
 
    pairs = index.pairs(graph, capacity=4096, ogc=True)
    features = pairs.read(graph)
-   normal_block, normal, load = barrier.response(features.delta, index.radius)
+   normal_block, normal, load = barrier.response(features.delta, index.contact_distance(graph, features))
    motion = graph.input(positions) - graph.input(previous)
    tangential = friction.response(features.relative(motion), normal, load, dt)
    blocks = features.accumulate(normal_block + tangential, len(rest))
@@ -1477,6 +1486,15 @@ the prepared candidate count and settings. Rebuild that stage when these
 change, or use `record(frame, step, dt)` for dynamic poses. Apply
 `index.bounds(candidate)` and then `index.commit(candidate)` to limit the
 external correction against the latest surface.
+
+For a horizontal floor, set ``floor`` to the minimum vertex height and
+``floor_friction`` to its Coulomb coefficient. The default of zero allows
+free sliding. The separate ``friction`` setting applies to the SDFs.
+``floor_velocity`` gives the horizontal velocity of the floor in simulation
+coordinates, in metres per second. It defaults to ``(0, 0)``. Friction
+opposes motion relative to the floor, with a tangential impulse limited
+by the coefficient times the normal impulse. A vertex landing partway
+through a step keeps its pre-impact travel.
 
 Divide and Truncate
 -------------------
@@ -1589,10 +1607,29 @@ Contact between cloth and rods
 ------------------------------
 
 The poncho sample starts with the character's head through a cut neckline
-and a loose reef knot already threaded around the waist. An invisible grip
-holds the belt for 0.32 seconds while the cloth settles, then pulls the
-tips apart. The grip fades over the last quarter of the pull. At 1.10
-seconds the rope is completely free and the character starts walking.
+and a reef knot already threaded around the waist. The rope starts
+stretched, with a shorter rest circumference. Its own tension tightens
+the loop. Extra velocity damping fades over the first 0.4 seconds
+to absorb the initial recoil. The rope, waist and collar are unpinned
+throughout.
+
+After 1.10 seconds the character accelerates smoothly to 1.4 m/s over
+0.7 seconds. The same speed curve advances the stride and the camera.
+The hips shift over the supporting leg, rise at mid-stance and turn
+against the upper body. Only the forward travel moves the camera, so
+the weight transfer and the motion of the knot stay visible when orbiting.
+
+The simulation runs in a frame translating with the walker. During
+startup, the cloth and rope receive the opposite of the frame acceleration.
+This keeps the collision grids close to the origin throughout the walk.
+The renderer applies the forward translation to the character, cloth
+and rope together, leaving the ground stationary. In the simulation frame
+the floor therefore moves along +Y by the distance the character covers
+each substep. The sample sets ``floor_velocity`` from that displacement
+divided by the time step, including during acceleration. The floor friction
+coefficient is 0.75. A dropped belt can slide to a stop while the walker
+continues forwards.
+
 The headless run reports tip separation, mean belt height, cloth–rope
 contacts and contacts between the two bights of the knot. Counting only
 contacts between opposite ends excludes close neighbours on one strand.
@@ -1601,6 +1638,16 @@ contacts between opposite ends excludes close neighbours on one strand.
 
    python samples/cloth_belt.py
    python samples/cloth_belt.py --headless --frames 150
+   python samples/cloth_belt.py --check --frames 180
+
+Both versions report the larger of the two median shoulder clearances
+and the median distance from the belt centreline to the body. The latter
+includes the rope radius. The ``--check`` option checks the last walking
+frame against the bone grids. It requires both shoulder medians to be
+at most 22 mm and the belt median at most 33 mm. Belt nodes and midpoints
+around the waist must clear the body by at least the rope radius. The
+knot and cloth must still contact the rope, and its average waist height
+must stay between 1.13 and 1.30 m for this character.
 
 Pattern and material
 ~~~~~~~~~~~~~~~~~~~~
@@ -1609,7 +1656,7 @@ The two flat quadratic patterns have flared hems and a neck cutout.
 The curved starting positions fit around the character. The waist loop
 starts just below the armholes so that it clears the flaring panel edges.
 Only the flat patterns define the rest metric, bending and mass. Together
-they weigh 0.454 kg at 320 g/m².
+they weigh 0.392 kg at 320 g/m².
 
 The illustrative woven fabric uses warp and weft stiffnesses of 600 and
 850 N/m. At 2% Green strain the corresponding second Piola resultants
@@ -1629,11 +1676,10 @@ measured strip, shear and bending tests.
 The panels share shoulder controls outside the neckline. The adjacent
 rows have matching knot spacing. Projecting each triple of controls
 onto ``a - 2*b + c = 0`` with inverse-mass weights matches the cross-seam
-derivatives. The starting surfaces slope down over the arms. Only the
-collar has spring targets, which follow the neck pose each substep.
-Spring stiffness scales with supported edge length and tapers to zero
-before the outer shoulder. Gravity and contact with the moving character
-then determine how the sleeves sit. Below the armholes the panels share
+derivatives. The starting surfaces slope down over the arms. Each flat panel
+narrows from 70 cm across the shoulders to 52 cm at the waist, reducing
+excess material under the belt. Gravity and contact with the moving
+character determine how the collar and sleeves sit. Below the armholes the panels share
 the side controls but can crease along the seam. This keeps both
 thighs inside the flared hem without attaching the cloth to either leg.
 
@@ -1653,11 +1699,13 @@ handles cloth self-contact, strand self-contact and contact between them.
    offset = len(grid.points)
    segments = [(offset+a, offset+b) for a, b in rods.edges]
    surface = physics.Surface(device, grid.points + rope_points, grid.faces, segments=segments)
-   index = surface.index(current, radius=.018, query_radius=.046)
-   graph.stage(index.contacts(previous, dt, physics.NormalBarrier(2300),
-                              physics.Coulomb(1.2, .003)))
+   radii = [.003]*offset + [.009]*len(rope_points)
+   index = surface.index(current, radii=radii, query_radius=.046)
+   graph.stage(index.contacts(previous, dt, physics.NormalBarrier(3400),
+                              physics.Coulomb(.75, .008)))
 
-The 18 mm contact distance matches the rope diameter. The waistband uses
+This gives contact distances of 6 mm between cloth layers, 12 mm between
+cloth and rope and 18 mm between strands. The waistband uses
 34 intervals so that each edge stays longer than a diameter at rest. This
 keeps nearby segments along the waist from resisting the cinch. The two
 loops can still press against one another and resist sliding by friction.
@@ -1668,15 +1716,16 @@ sample forces to the controls. The same weights distribute stiffness by
 summing the contact matrix rows into diagonal blocks. Combine these with
 the spring and inertia blocks at each shared control. The call to
 ``fabric_solve`` then includes inter-control shell stiffness across both
-panels. Contact and spring terms remain local approximations. The rod
+panels. Contact terms remain local approximations. The rod
 solver consumes its rows in ``position_sweep``.
 
 Each 1/360 s substep starts with inertial transport of the cloth. Gravity
 enters the force balance. Linear air resistance of 3.5 N s/m³ acts per
-unit area. The first sweep starts touching rope segments at their previous
-positions so that friction can hold the knot. The initial estimate blends
-back to free flight as the separation increases. The inertial target still
-applies to every segment.
+unit area. The first sweep predicts that nearby rope segments move
+together at the mean velocity of the strand. Starting with a shared
+velocity lets friction hold the knot without arresting its translation.
+The estimate blends back to free flight as separation increases. Each
+vertex retains its own inertial target throughout the solve.
 Three sweeps re-evaluate the elastic blocks, contact and Coulomb friction,
 update the strand, and project against the moving character. The simultaneous
 control solve uses a relaxation factor of 0.35 and the rope uses 0.8.
@@ -1700,8 +1749,10 @@ Transfer the cloth displacement and velocity change
 back with the transpose basis, weighting by the rest area at each sample
 and dividing by the accumulated area at each control. Resample the
 resulting displacement and transfer the remaining correction along
-the contact normal once more. This helps isolated contacts near free
-edges, where most of the support can be out of contact. Transferring just
+the contact normal once more. Weight this residual by the area in
+contact, with a denominator of at least 15% of the full support area.
+This keeps a small patch of contact near a free edge from being diluted
+by the neighbouring samples and limits amplification at tiny weights. Transferring just
 these changes preserves folds in regions without contact. The character
 follows the prescribed animation and receives no reaction.
 
@@ -1723,7 +1774,7 @@ flat patterns. Each run evaluates the final surface on the same 61 by 89
 parameter grid on each panel. RMS is the root mean
 square distance to the indicated comparison case. Depth measures the
 largest sampled penetration into any animated bone grid. Deficit also
-counts encroachment into the 16 mm clearance. The seam columns report
+counts encroachment into the 8 mm clearance. The seam columns report
 the maximum gap and angle between cross-seam derivatives. These checks
 sample one instant and cannot exclude intersections between samples.
 
@@ -1732,8 +1783,9 @@ submission and waiting. It excludes initialisation, the first frame,
 rasterisation and diagnostic readback. RSS is peak process memory in MiB
 where available. A discrete GPU's dedicated memory is outside this measure.
 
-One 90-frame run with the Release build on a shared RTX 4090 gave the
-following medians over 89 warm frames. The repeat used the default
+One 90-frame run of the unpinned garment with the earlier in-place walk
+and the Release build on a shared RTX 4090 gave the following medians over 89 warm frames. Other
+GPU tests ran concurrently during part of this comparison. The repeat used the default
 settings in a separate process. The render case increased the display grid to 90 by 144.
 The last three cases used a 40 by 56 collision grid.
 
@@ -1750,53 +1802,52 @@ The last three cases used a 40 by 56 collision grid.
    * - Default
      - 782
      - 1,724
-     - 31.1
-     - 586
-     - 2.32
-     - 76.9 vs contact
+     - 52.52
+     - 612.3
+     - 2.287
+     - 23.019 vs contact
    * - Repeat
      - 782
      - 1,724
-     - 30.9
-     - 583
-     - 2.32
-     - 0.0 vs default
+     - 46.61
+     - 585.5
+     - 2.287
+     - 0.000 vs default
    * - Render
      - 782
      - 1,724
-     - 30.9
-     - 598
-     - 2.32
-     - 0.0 vs default
+     - 44.78
+     - 597.0
+     - 2.287
+     - 0.000 vs default
    * - Contact
      - 782
      - 4,604
-     - 40.8
-     - 588
-     - 0.69
-     - 31.7 vs fine
+     - 64.78
+     - 615.7
+     - 1.150
+     - 22.142 vs fine
    * - Medium
      - 2,884
      - 4,604
-     - 41.7
-     - 622
-     - 1.16
-     - 27.3 vs fine
+     - 75.02
+     - 621.1
+     - 1.666
+     - 33.439 vs fine
    * - Fine
      - 6,306
      - 4,604
-     - 116.1
-     - 652
-     - 3.95
+     - 51.73
+     - 649.9
+     - 1.999
      - Reference
 
 At frame 90 all cases had zero sampled body penetration, zero measured
 gap between panels at the shoulder seam and a tangent mismatch below
-0.001 degrees. Mass stayed at
-0.4543 kg. The default, repeat and render cases had identical final
-control positions. On the denser collision grid, refining the controls
-reduced the difference from the finest run from 31.7 to 27.3 mm RMS.
-These results do not establish convergence.
+0.01 degrees. Mass stayed at 0.3921 kg. The default, repeat and render
+cases had identical final control positions. On the denser collision
+grid, the medium control grid differed more from the finest run than
+the coarse one. These results do not establish convergence.
 
 A separate test with the earlier open-sided pattern alternated frames
 of the original and optimised Release builds on the same busy GPU.

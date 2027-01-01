@@ -94,16 +94,18 @@ void atomicAddFloat(uint index, float value) {
 }
 
 void addContact(uvec4 ids, vec4 weights, vec3 delta, float squared, float mollifier) {
+    float radius = contactDistance(ids, weights);
+    if (squared >= radius * radius) return;
     // Matching the first and second derivatives at tau = radius/2 gives
     // k' = k * tau * (radius - tau) for the logarithmic branch.
     float stiffness = params.stiffness;
     float distance = sqrt(squared);
     if (distance == 0.0)
         return; // The displacement bound is zero for this pair.
-    float tau = 0.5 * params.radius;
+    float tau = 0.5 * radius;
     float d = max(distance, distanceMargin);
-    float logStiffness = stiffness * tau * (params.radius - tau);
-    float force = d < tau ? logStiffness / d : stiffness * (params.radius - d);
+    float logStiffness = stiffness * tau * (radius - tau);
+    float force = d < tau ? logStiffness / d : stiffness * (radius - d);
     float hessian = d < tau ? logStiffness / (d * d) : stiffness;
     float scale = mollifier * params.dtSquared;
     vec3 n = delta / distance;
