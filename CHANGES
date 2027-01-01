@@ -1,6 +1,79 @@
 Hotfish changes
 ===============
 
+V1.5.0
+----------
+
+Upgrading from 1.4.1
+
+- Rebuild C++ clients against the 1.5.0 headers and library. The shared
+  library version is now 1.5. Public layouts and virtual interfaces have
+  changed, including the draw commands on DrawContext.
+- Meshes without an assigned material now use the generated PBR technique.
+  The old default vertex and fragment shaders have been removed.
+
+Fabric and contact
+
+- geom.BSplineSurface and physics.Model.add_shell() simulate quadratic
+  and cubic B-spline panels. Choose the control, collision and render
+  resolutions independently. Join panels with seams and use weighted
+  pins to vary restraint from free motion to a fixed attachment.
+- FabricMaterial supports separate warp and weft stiffness in tension
+  and compression, directional bending, twist and strain-rate damping.
+  Tensor programs can evaluate strain and energy, solve coupled panel
+  displacements and differentiate fabric steps. samples/inverse_fabric.py
+  estimates warp stiffness from a tensile test.
+- Cloth and rods can share a contact index with per-vertex radii.
+  SurfaceProjection supports floor friction and horizontal floor velocity
+  so a dropped object can come to rest in a moving simulation frame.
+- samples/spline_cloth.py demonstrates a curtain and a stitched skirt.
+  The C++ and Python cloth_belt samples drape a poncho over a walking
+  character and cinch a rope belt without pinning the waist or knot.
+
+Materials and rendering
+
+- Forward and deferred rendering share lighting equations. ShaderGraph
+  exposes the fragment operations behind metallic-roughness shading.
+  Combine PbrBuilder modifiers for sheen, anisotropy, clearcoat,
+  transmission and absorption, or supply custom lighting.
+- Blender and glTF imports preserve UV selection and tangent handedness
+  for normal maps. glTF materials also support occlusion and emission
+  maps, vertex colours, alpha cutouts and two-sided lighting.
+- HDR environments provide diffuse and specular lighting with adjustable
+  rotation, intensity and background visibility. Directional and spot
+  lights cast filtered shadows. Directional lights support stabilized
+  cascades. Screen-space occlusion affects indirect diffuse lighting.
+- SceneGraph and custom Direct passes can share a PostProcessor with
+  temporal AA, runtime bloom and lens flare controls, motion vectors
+  and explicit history reset. Generated shaders track object motion,
+  skinning and morphs. Offscreen colour targets support MSAA resolve.
+- RenderGraph.camera() accepts a transition duration to move the camera
+  in a straight line and rotate it along the shortest arc.
+
+Direct, sensors and recording
+
+- Direct supports indexed instancing, indirect draws and GPU draw counts
+  on compatible devices. InstanceCuller compacts visible instances on the
+  GPU. Storage images can pass between compute, rendering and transfers.
+  GPU timestamps report pass timings separately from CPU submission.
+- SensorTarget captures linear colour, camera-axis depth, world normals
+  and drawable IDs as tensors, with optional multisampling. Try
+  samples/sensors.py to process two camera views in one frame.
+- VideoRecorder saves window or offscreen frames to silent H.264 MP4
+  files. It uses Vulkan Video when available and falls back to the
+  bundled minih264 software encoder. Both run in process.
+
+Canvas, SDK and distribution
+
+- Canvas text inputs and text areas move, select and delete whole Unicode
+  grapheme clusters. The caret blinks and reappears on typing or movement.
+- The public C++ SDK now covers tensor rollouts, surface contact, rods,
+  particle coupling, tetrahedral meshes, URDF assemblies, robot cameras
+  and shader kernels previously exposed through Python helpers.
+- Linux, macOS and Windows wheel workflows can run independently. Release
+  checks exercise installed wheels, the packaged C++ SDK and downloadable
+  samples.
+
 V1.4.1
 ----------
 
