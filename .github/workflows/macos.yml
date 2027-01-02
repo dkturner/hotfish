@@ -25,7 +25,8 @@ jobs:
     needs: release
     name: macOS arm64 / CPython ${{ matrix.python }}
     runs-on: macos-26
-    timeout-minutes: 45
+    # CPython 3.12 runs the spline suite twice, in CTest and against the wheel.
+    timeout-minutes: ${{ matrix.python == '3.12' && 180 || 120 }}
     strategy:
       fail-fast: false
       matrix:
@@ -118,7 +119,8 @@ jobs:
           installed="$RUNNER_TEMP/wheel-env/bin/python"
           "$installed" -m pip install --no-index --no-deps "$RUNNER_TEMP"/dist-wheel/*.whl
           "$installed" -m pip install -r tests/requirements-wheel.txt
-          "$installed" -I -B tests/release_checks.py wheel --version "$HOTFISH_RELEASE_VERSION"
+          "$installed" -I -B tests/release_checks.py wheel --version "$HOTFISH_RELEASE_VERSION" \
+            --physics-timeout 3600
       - uses: actions/upload-artifact@v4
         with:
           name: hotfish-${{ steps.wheel.outputs.abi }}-macos-arm64

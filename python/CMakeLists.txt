@@ -142,6 +142,10 @@ if(HOTFISH_BUILD_TESTS AND BUILD_TESTING)
         ${Python3_EXECUTABLE} -X faulthandler "${PROJECT_SOURCE_DIR}/tests/soft_bodies.py")
     add_test(NAME spline_tests COMMAND ${Python3_EXECUTABLE} -X faulthandler "${PROJECT_SOURCE_DIR}/tests/splines.py")
     set_tests_properties(spline_tests PROPERTIES ENVIRONMENT_MODIFICATION "PYTHONPATH=path_list_prepend:${CMAKE_CURRENT_BINARY_DIR}")
+    if(APPLE)
+        # Allow the same time for MoltenVK pipeline compilation as in the wheel checks.
+        set_tests_properties(spline_tests PROPERTIES TIMEOUT 3600)
+    endif()
     set_tests_properties(soft_body_tests spline_tests PROPERTIES SKIP_RETURN_CODE 77
         FAIL_REGULAR_EXPRESSION "Validation Error|VUID|SYNC-HAZARD")
     add_test(NAME video_tests COMMAND ${CMAKE_COMMAND} -E env "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}"

@@ -296,6 +296,9 @@ struct Support {
         auto terms = unsqueeze(weights, 4) * unsqueeze(gather(x, ids), 3);
         auto vectors = batch == 1 ? reshape(terms, {points, width, 15}) : terms;
         auto jet = reshape(materialize(sum(vectors, 1)), {points, 1, batch, 15});
+        // Broadcast once before extracting components so the adjoint sums over
+        // the support once, instead of at every use inside the element law.
+        jet = jet + full({1, width, 1, 1}, 0);
         List columnsOfJet;
         columns(columnsOfJet, jet);
         return columnsOfJet;
@@ -333,6 +336,8 @@ struct Support {
                 if (m.shape().size() == 2) m = unsqueeze(m, 1);
                 m = unsqueeze(m, 1);
             }
+            // Share the reverse reduction for material coefficients in the same way as the jet.
+            m = m + full({points, width, x.shape()[1], 1}, 0);
             List coefficients;
             columns(coefficients, m);
             if (coefficients.size() == 6) {

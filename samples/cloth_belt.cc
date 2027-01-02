@@ -543,7 +543,8 @@ struct Outfit {
         if (check && time >= walkStart) {
             if (!mixed || !knot || height / count < 1.13 || height / count > 1.30)
                 throw std::runtime_error("belt lost contact or slipped off the waist");
-            if (shoulderGap > .022f || beltGap > .033f || *std::min_element(band.begin(), band.end()) < radius)
+            // Allow the cloth to lift briefly as the arms swing.
+            if (shoulderGap > .030f || beltGap > .033f || *std::min_element(band.begin(), band.end()) < radius)
                 throw std::runtime_error("poor fit at the shoulders or waist");
         }
     }

@@ -346,6 +346,9 @@ class Splines(unittest.TestCase):
         loss = tensor.sum(tensor.sum(tensor.sum(y, 2), 1), 0)
         derivatives = tensor.vjp([loss], [*state, k, w], [tensor.Expr(1.)])
         program = tensor.compile(device, [*state, k, w], [y, *derivatives])
+        # Guard against inlining the element adjoint into multi-megabyte
+        # shaders in the full four-iteration solve.
+        self.assertLess(max(map(len, program.shaders)), 1024 * 1024)
         buffers = [tensor.Tensor(device, e.shape, host_visible=True) for e in [y, *derivatives]]
         params = np.array([1200., 800., 150., .002, .002, 0.], np.float32)
 
@@ -358,7 +361,9 @@ class Splines(unittest.TestCase):
         np.testing.assert_allclose(result[:, 0], read(world.positions(body)), atol=2e-6)
         self.assertTrue(np.isfinite(dx).all() and np.isfinite(dv).all())
         # Central differences away from the hard pin and contact boundaries.
-        for field, i, h, grad in [(params, 0, 20., dk), (weights, 1, .01, dw)]:
+        for field, i, h, grad in [(points, (-1, 0), .001, dx[:, 0]),
+                                  (velocity, (-1, 0), .05, dv[:, 0]),
+                                  (params, 0, 20., dk), (weights, 1, .01, dw)]:
             saved = field[i]
             field[i] = saved+h
             plus = run(params, weights)[0]
@@ -771,4 +776,4 @@ if __name__ == "__main__":
         if str(e) == "no Vulkan compute device found":
             sys.exit(77)
         raise
-    unittest.main()
+    unittest.main(verbosity=2)

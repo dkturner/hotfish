@@ -939,6 +939,14 @@ std::vector<Expr> vjp(std::span<const Expr> outputs, std::span<const Expr> wrt,
     }
 
     const auto unbroadcast = [](Expr value, const Shape& shape) {
+        // The adjoint of a set of column selects is a sum of inserts.
+        // Emit the row together before reducing broadcast axes so all its
+        // components can share the same intermediate expressions.
+        const auto& node = of(value);
+        if (value.shape() != shape && node->type == DType::float32 && node->kind == Kind::binary &&
+            node->op == Op::add && node->rhs->kind == Kind::insert && node->rhs->axis + 1 == value.shape().size() &&
+            value.shape().back() <= 16)
+            value = materialize(value);
         const auto extra = value.shape().size() - shape.size();
         for (size_t i = 0; i < extra; ++i)
             value = sum(value, 0);

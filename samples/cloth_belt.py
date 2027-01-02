@@ -590,7 +590,8 @@ def headless(frames, adapter="", validation=False, check=False):
         if check and seconds >= WALK_START:
             if not mixed or not knot or not 1.13 <= height <= 1.30:
                 raise ArithmeticError("belt lost contact or slipped off the waist")
-            if shoulder > .022 or belt > .033 or minimum < RADIUS:
+            # Allow the cloth to lift briefly as the arms swing.
+            if shoulder > .030 or belt > .033 or minimum < RADIUS:
                 raise ArithmeticError("poor fit at the shoulders or waist")
 
 

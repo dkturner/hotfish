@@ -1644,7 +1644,7 @@ Both versions report the larger of the two median shoulder clearances
 and the median distance from the belt centreline to the body. The latter
 includes the rope radius. The ``--check`` option checks the last walking
 frame against the bone grids. It requires both shoulder medians to be
-at most 22 mm and the belt median at most 33 mm. Belt nodes and midpoints
+at most 30 mm and the belt median at most 33 mm. Belt nodes and midpoints
 around the waist must clear the body by at least the rope radius. The
 knot and cloth must still contact the rope, and its average waist height
 must stay between 1.13 and 1.30 m for this character.
