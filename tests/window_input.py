@@ -168,15 +168,18 @@ def x11_driver():
     display = c.c_void_p(xlib.XOpenDisplay(None))
     assert display
 
-    def send(fn, *args, wait=True):
-        fn(display, *args, 0)
+    def send(fn, *args, wait=True, delay_ms=0):
+        fn(display, *args, delay_ms)
         if wait:
             xlib.XFlush(display)
             sleep(.12)
 
     def key(name, pressed, wait=True):
         code = xlib.XKeysymToKeycode(display, xlib.XStringToKeysym(name.encode()))
-        send(test.XTestFakeKeyEvent, code, int(pressed), wait=wait)
+        # GLFW's XIM filter drops repeated presses of the same key with
+        # identical X11 timestamps. Space events on the server even when
+        # the whole sequence is queued before a single poll.
+        send(test.XTestFakeKeyEvent, code, int(pressed), wait=wait, delay_ms=2)
 
     def type_keys(*chords):
         for chord in chords:
